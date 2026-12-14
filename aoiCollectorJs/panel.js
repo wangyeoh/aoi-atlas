@@ -9,7 +9,11 @@
     pending = new Map();
   let items = [],
     selected = "",
-    saving = false;
+    saving = false,
+    savedIds = new Set(),
+    currentBbox = null,
+    viewportTimer = null,
+    overlayRequest = 0;
   const host = document.createElement("div");
   host.id = "aoi-collector-panel";
   host.style.cssText = "position:fixed;right:22px;top:90px;z-index:2147483647;";
@@ -35,7 +39,9 @@
     button.save:hover{background:#8e422e}button:disabled{opacity:.45;cursor:default}
     button:focus-visible,select:focus-visible{outline:2px solid #a65339;outline-offset:3px}
     .foot{margin-top:12px;color:#716b63;font-size:11px;line-height:1.7}
-  </style><section class="panel"><div class="head"><img alt="AOI" width="36" height="36"><div class="heading"><b>AOI Atlas · 多地图采集</b><small></small></div><button class="fold" title="收起">−</button></div><div class="body"><p class="label">当前地点</p><select aria-label="选择搜索结果"></select><div class="name">等待地图搜索</div><div class="address">在地图上搜索名称，再点击具体地点。</div><div class="status" role="status">等待页面返回地点信息</div><button class="save" disabled>采集当前边界</button><div class="foot"></div></div></section>`;
+    .overlay-status{margin-top:8px;padding-top:8px;border-top:1px solid #e4dfd6;color:#26734d;font-size:11px;line-height:1.6}
+    .overlay-status button{border:0;background:none;padding:0;margin-left:6px;color:#8e422e;text-decoration:underline;font:inherit;cursor:pointer}
+  </style><section class="panel"><div class="head"><img alt="AOI" width="36" height="36"><div class="heading"><b>AOI Atlas · 多地图采集</b><small></small></div><button class="fold" title="收起">−</button></div><div class="body"><p class="label">当前地点</p><select aria-label="选择搜索结果"></select><div class="name">等待地图搜索</div><div class="address">在地图上搜索名称，再点击具体地点。</div><div class="status" role="status">等待页面返回地点信息</div><button class="save" disabled>采集当前边界</button><div class="foot"></div><div class="overlay-status" role="status">正在读取已采集 AOI… <button type="button">刷新覆盖</button></div></div></section>`;
   shadow.querySelector(".head img").src = logo;
   const $ = (s) => shadow.querySelector(s);
   $(".head small").textContent =
@@ -44,6 +50,94 @@
   $(".foot").textContent = web
     ? "数据保存在本地 Web 工具。仅捕获正常页面操作返回的信息。"
     : "数据保存在扩展本地。请在管理页导出备份。";
+  async function refreshOverlay() {
+    if (web || !["gaode", "baidu"].includes(provider)) return;
+    const label = $(".overlay-status");
+    if (!currentBbox) {
+      window.postMessage({ channel: "AOI_ATLAS_REQUEST_VIEWPORT", provider }, location.origin);
+      if (label) label.firstChild.textContent = "正在获取地图视野范围… ";
+      return;
+    }
+    const requestId = ++overlayRequest;
+    if (label) label.firstChild.textContent = "正在从本地 GPKG 读取当前视野… ";
+    try {
+      const response = await new Promise((resolve, reject) => {
+        chrome.runtime.sendMessage({ type: "GET_OVERLAY_DATA", bbox: currentBbox }, result => {
+          if (chrome.runtime.lastError) reject(Error(chrome.runtime.lastError.message));
+          else resolve(result);
+        });
+      });
+      if (requestId !== overlayRequest) return;
+      if (!response?.ok || !Array.isArray(response.records))
+        throw Error(response?.error || "本地 GPKG 读取失败");
+      savedIds = new Set(Array.isArray(response.record_ids) ? response.record_ids : response.records.map(record => record.id));
+      let totalPoints = 0;
+      const records = [];
+      for (const record of response.records) {
+        const geometry = record.geometry;
+        const polys = geometry?.type === "Polygon"
+          ? [geometry.coordinates]
+          : geometry?.type === "MultiPolygon" ? geometry.coordinates : [];
+        const count = polys.reduce((n, poly) => n + (poly || []).reduce((m, ring) => m + (ring?.length || 0), 0), 0);
+        if (!count || totalPoints + count > 150000) continue;
+        totalPoints += count;
+        const convert = p => {
+          const gcj = C.wgsToGcj(p);
+          return provider === "gaode" ? gcj : C.gcjToBd(gcj);
+        };
+        records.push({
+          id: record.id,
+          name: record.name,
+          geometry: C.mapGeometry(geometry, convert)
+        });
+      }
+      window.postMessage({
+        channel: "AOI_ATLAS_OVERLAY_DATA",
+        provider,
+        records,
+        total: response.records.length,
+        displayed: records.length
+      }, location.origin);
+      if (label) label.firstChild.textContent =
+        "本地 GPKG 当前视野 " + response.records.length + " 条；本次显示 " +
+        records.length + " 条" + (response.truncated ? "（达到单次读取上限）" : "") + "。";
+      render();
+    } catch (error) {
+      if (requestId !== overlayRequest) return;
+      if (label) label.firstChild.textContent = "GPKG 覆盖层读取失败：" + error.message;
+    }
+  }
+  async function refreshOverlayUntilSaved(recordId, remaining = 12) {
+    await refreshOverlay();
+    if (savedIds.has(recordId)) return;
+    const label = $(".overlay-status");
+    if (remaining <= 0) {
+      if (label) label.firstChild.textContent = "LDH 尚未确认该 AOI 已写入 GPKG；稍后可手动刷新。";
+      return;
+    }
+    if (label) label.firstChild.textContent = "AOI 已进入 LDH 队列，等待写入 GPKG… ";
+    setTimeout(() => refreshOverlayUntilSaved(recordId, remaining - 1), 1500);
+  }
+  $(".overlay-status button").onclick = refreshOverlay;
+  window.addEventListener("message", event => {
+    if (event.source !== window || event.origin !== location.origin) return;
+    if (event.data?.channel !== "AOI_ATLAS_VIEWPORT" || event.data.provider !== provider) return;
+    const bbox = event.data.bbox;
+    if (!Array.isArray(bbox) || bbox.length !== 4 || !bbox.every(Number.isFinite)) return;
+    currentBbox = bbox;
+    overlayRequest++;
+    if (viewportTimer) clearTimeout(viewportTimer);
+    viewportTimer = setTimeout(() => {
+      viewportTimer = null;
+      refreshOverlay();
+    }, 250);
+  });
+  window.addEventListener("message", event => {
+    if (event.source !== window || event.origin !== location.origin) return;
+    if (event.data?.channel !== "AOI_ATLAS_OVERLAY_STATUS" || event.data.provider !== provider) return;
+    const label = $(".overlay-status");
+    if (label) label.firstChild.textContent = event.data.message;
+  });
   function mount() {
     if (host.isConnected) return;
     const parent = document.body || document.documentElement;
@@ -101,15 +195,17 @@
       );
     else {
       const n = c.source_geometry.coordinates[0]?.length || 0;
+      const alreadySaved = savedIds.has(provider + ":" + c.poiid);
       status(
-        "已捕获来源边界 · " +
+        (alreadySaved ? "该地点已采集过 · " : "已捕获来源边界 · ") +
           n +
           " 个点" +
           (c.source_quality?.is_precise === 0
             ? " · 来源标记非精确，请核实"
             : ""),
-        c.source_quality?.is_precise === 0
+        alreadySaved || c.source_quality?.is_precise === 0
       );
+      if (alreadySaved) $(".save").textContent = "已采集 · 重新核对边界";
     }
   }
   $("select").onchange = (e) => {
@@ -223,13 +319,23 @@
       render();
       const r = await save(c);
       if (!r?.ok) throw Error(r?.error || "保存失败");
+      const deliveryText = r.delivery?.queued
+        ? " · 已加入 LDH 写入队列"
+        : r.delivery?.error
+          ? " · 本地已保存，LDH 队列暂不可用：" + r.delivery.error
+          : " · 仅保存在本地";
       status(
         "已保存「" +
           c.name +
           "」" +
+          deliveryText +
           (r.warnings?.length ? " · " + r.warnings.join("；") : ""),
-        !!r.warnings?.length
+        !!r.warnings?.length || !!r.delivery?.error
       );
+      if (r.delivery?.queued && r.delivery?.submission_id)
+        refreshOverlayUntilSaved(c.id).catch(error => console.debug("[AOI Atlas] overlay refresh after write failed", error));
+      else
+        refreshOverlay();
     } catch (e) {
       status("未保存：" + e.message, true);
     } finally {
@@ -241,4 +347,6 @@
   };
   window.postMessage({ channel: "AOI_COLLECTOR_V2_READY" }, location.origin);
   render();
+  // Load locally saved AOIs as soon as the map panel is initialized.
+  refreshOverlay();
 })();

@@ -1,0 +1,274 @@
+(() => {
+  "use strict";
+  if (window.__aoiNativeOverlayV1) return;
+  window.__aoiNativeOverlayV1 = true;
+  const C = window.AOICore;
+  const provider = /(^|\.)(gaode|amap)\.com$/i.test(location.hostname)
+    ? "gaode"
+    : location.hostname === "map.baidu.com"
+      ? "baidu"
+      : null;
+  if (!provider) return;
+  const MAP_KEYS = ["map", "_map", "amap", "baiduMap", "bdMap", "mapInstance", "mapObj", "gMap", "AMapMap", "BMapMap"];
+  let activeMap = null;
+  let overlays = [];
+  let lastData = null;
+  let attempts = 0;
+  let retryTimer = null;
+  // Capture map instances at construction time. Official map APIs are often
+  // loaded asynchronously, and production map sites rarely expose their
+  // private instance as window.map.
+  const capturedMaps = { gaode: [], baidu: [] };
+  const patchedApis = new WeakSet();
+  const watchedViewportMaps = new WeakSet();
+  function rememberMap(map) {
+    if (!map || typeof map !== "object") return;
+    const list = capturedMaps[provider];
+    if (!list.includes(map)) list.push(map);
+    if (list.length > 8) list.shift();
+  }
+  function patchApi(api) {
+    if (!api || (typeof api !== "object" && typeof api !== "function") || patchedApis.has(api)) return;
+    patchedApis.add(api);
+    const original = api.Map;
+    if (typeof original !== "function" || original.__aoiWrapped) return;
+    let wrapped;
+    wrapped = new Proxy(original, {
+      construct(target, args, newTarget) {
+        const instance = Reflect.construct(target, args, newTarget === wrapped ? target : newTarget);
+        rememberMap(instance);
+        return instance;
+      },
+      apply(target, thisArg, args) {
+        return Reflect.apply(target, thisArg, args);
+      }
+    });
+    try {
+      Object.defineProperty(wrapped, "__aoiWrapped", { value: true });
+      api.Map = wrapped;
+    } catch (error) {
+      console.debug("[AOI Atlas] map constructor hook unavailable", error);
+    }
+  }
+  function watchApi(name) {
+    let current;
+    try {
+      const descriptor = Object.getOwnPropertyDescriptor(window, name);
+      if (descriptor && !descriptor.configurable) {
+        patchApi(window[name]);
+        return;
+      }
+      current = window[name];
+      Object.defineProperty(window, name, {
+        configurable: true,
+        enumerable: descriptor?.enumerable ?? true,
+        get() { return current; },
+        set(value) { current = value; patchApi(value); }
+      });
+      patchApi(current);
+    } catch (error) {
+      console.debug("[AOI Atlas] API watcher unavailable", name, error);
+    }
+  }
+  if (provider === "gaode") watchApi("AMap");
+  else { watchApi("BMap"); watchApi("BMapGL"); }
+  function sendStatus(message, count = 0) {
+    window.postMessage({
+      channel: "AOI_ATLAS_OVERLAY_STATUS",
+      provider,
+      message,
+      count
+    }, location.origin);
+  }
+  function readCoordinate(point) {
+    if (!point) return null;
+    const lng = typeof point.getLng === "function" ? point.getLng() : point.lng;
+    const lat = typeof point.getLat === "function" ? point.getLat() : point.lat;
+    return Number.isFinite(Number(lng)) && Number.isFinite(Number(lat))
+      ? [Number(lng), Number(lat)] : null;
+  }
+  function sendViewport(map) {
+    try {
+      if (!map || typeof map.getBounds !== "function" || !C || typeof C.toWgs !== "function") return;
+      const bounds = map.getBounds();
+      const southwest = readCoordinate(bounds && bounds.getSouthWest && bounds.getSouthWest());
+      const northeast = readCoordinate(bounds && bounds.getNorthEast && bounds.getNorthEast());
+      if (!southwest || !northeast) return;
+      const corners = [
+        southwest,
+        [northeast[0], southwest[1]],
+        [southwest[0], northeast[1]],
+        northeast
+      ].map(point => C.toWgs(point, provider === "gaode" ? "GCJ02" : "BD09LL"));
+      const bbox = [
+        Math.min(...corners.map(point => point[0])),
+        Math.min(...corners.map(point => point[1])),
+        Math.max(...corners.map(point => point[0])),
+        Math.max(...corners.map(point => point[1]))
+      ];
+      window.postMessage({ channel: "AOI_ATLAS_VIEWPORT", provider, bbox }, location.origin);
+    } catch (error) {
+      console.debug("[AOI Atlas] viewport read unavailable", error);
+    }
+  }
+  function watchViewport(map) {
+    if (!map || watchedViewportMaps.has(map)) return;
+    watchedViewportMaps.add(map);
+    const update = () => sendViewport(map);
+    try {
+      if (typeof map.on === "function") {
+        map.on("moveend", update);
+        map.on("zoomend", update);
+      } else if (typeof map.addEventListener === "function") {
+        map.addEventListener("moveend", update);
+        map.addEventListener("zoomend", update);
+      }
+      setTimeout(update, 0);
+    } catch (error) {
+      console.debug("[AOI Atlas] viewport event binding unavailable", error);
+    }
+  }
+
+  function findMap() {
+    const captured = capturedMaps[provider];
+    for (let i = captured.length - 1; i >= 0; i--) {
+      const value = captured[i];
+      if (provider === "gaode" && typeof value.add === "function" && typeof value.remove === "function" && typeof value.getZoom === "function")
+        return value;
+      if (provider === "baidu" && typeof value.addOverlay === "function" && typeof value.removeOverlay === "function" && typeof value.getZoom === "function")
+        return value;
+    }
+    for (const key of MAP_KEYS) {
+      let value;
+      try { value = window[key]; } catch { continue; }
+      if (!value || typeof value !== "object") continue;
+      if (provider === "gaode" && typeof value.add === "function" && typeof value.remove === "function" && typeof value.getZoom === "function")
+        return value;
+      if (provider === "baidu" && typeof value.addOverlay === "function" && typeof value.removeOverlay === "function" && typeof value.getZoom === "function")
+        return value;
+    }
+    return null;
+  }
+  function clear() {
+    if (!activeMap) { overlays = []; return; }
+    for (const item of overlays) {
+      try {
+        if (provider === "gaode") activeMap.remove(item);
+        else activeMap.removeOverlay(item);
+      } catch {}
+    }
+    overlays = [];
+  }
+  function shells(geometry) {
+    if (geometry?.type === "Polygon") return [geometry.coordinates?.[0]];
+    if (geometry?.type === "MultiPolygon") return (geometry.coordinates || []).map(p => p?.[0]);
+    return [];
+  }
+  function draw(data) {
+    const map = findMap();
+    if (!map) {
+      sendStatus("已读取本地 AOI，但暂未找到" + (provider === "gaode" ? "高德" : "百度") + "地图实例；当前页面可能未暴露原生地图对象。", 0);
+      return false;
+    }
+    watchViewport(map);
+    const api = provider === "gaode" ? window.AMap : (window.BMap || window.BMapGL);
+    const Polygon = api?.Polygon;
+    const Point = api?.LngLat || api?.Point;
+    if (typeof Polygon !== "function" || typeof Point !== "function") {
+      sendStatus("已找到地图实例，但地图绘图 API 尚不可用；请稍后刷新地图页面。", 0);
+      return false;
+    }
+    if (activeMap !== map) {
+      clear();
+      activeMap = map;
+    } else {
+      clear();
+    }
+    let drawn = 0;
+    for (const record of (data.records || [])) {
+      for (const ring of shells(record.geometry)) {
+        if (!Array.isArray(ring) || ring.length < 4) continue;
+        try {
+          let polygon;
+          if (provider === "gaode") {
+            const path = ring.map(p => new Point(p[0], p[1]));
+            polygon = new Polygon({
+              path,
+              strokeColor: "#168653",
+              strokeWeight: 2,
+              strokeOpacity: 0.9,
+              fillColor: "#35ad72",
+              fillOpacity: 0.08,
+              zIndex: 50,
+              bubble: false,
+              clickable: false
+            });
+            map.add(polygon);
+          } else {
+            const points = ring.map(p => new Point(p[0], p[1]));
+            polygon = new Polygon(points, {
+              strokeColor: "#168653",
+              strokeWeight: 2,
+              strokeOpacity: 0.9,
+              fillColor: "#35ad72",
+              fillOpacity: 0.08,
+              enableClicking: false
+            });
+            map.addOverlay(polygon);
+          }
+          overlays.push(polygon);
+          drawn++;
+        } catch (error) {
+          console.debug("[AOI Atlas] overlay skipped", error);
+        }
+      }
+    }
+    sendStatus(drawn
+      ? "地图已绘制 " + drawn + " 个绿色边界片段。"
+      : "本地没有可显示的 AOI 边界。", drawn);
+    return true;
+  }
+  window.addEventListener("message", event => {
+    if (event.source !== window || event.origin !== location.origin) return;
+    if (event.data?.channel !== "AOI_ATLAS_REQUEST_VIEWPORT" || event.data.provider !== provider) return;
+    const map = findMap();
+    if (map) {
+      watchViewport(map);
+      sendViewport(map);
+    }
+  });
+  window.addEventListener("message", event => {
+    if (event.source !== window || event.origin !== location.origin) return;
+    const data = event.data;
+    if (data?.channel !== "AOI_ATLAS_OVERLAY_DATA" || data.provider !== provider) return;
+    if (!Array.isArray(data.records) || data.records.length > 3000) return;
+    lastData = data;
+    attempts = 0;
+    if (draw(data)) return;
+    // The map site may create its map instance after document_idle. Retry
+    // from the moment data arrives, rather than spending the retry window
+    // before the extension has loaded its local AOI records.
+    if (!retryTimer) {
+      retryTimer = window.setInterval(() => {
+        if (lastData && draw(lastData)) {
+          window.clearInterval(retryTimer);
+          retryTimer = null;
+          return;
+        }
+        if (++attempts >= 120) {
+          window.clearInterval(retryTimer);
+          retryTimer = null;
+          sendStatus("暂未连接到地图实例；可稍后点击“刷新覆盖”重试。", 0);
+        }
+      }, 1000);
+    }
+  });
+  const viewportDiscoveryTimer = setInterval(() => {
+    const map = findMap();
+    if (map) {
+      watchViewport(map);
+      clearInterval(viewportDiscoveryTimer);
+    }
+  }, 500);
+  sendStatus("正在连接地图并读取本地 GPKG…", 0);
+})();

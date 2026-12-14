@@ -279,16 +279,21 @@ function renderDetail() {
         "删除「" +
           r.name +
           "」？" +
-          (extension ? "请先导出备份。" : "本地历史文件会保留。")
+          (extension
+            ? "请先导出备份。未发送的队列项会一起删除；已发送或结果不确定的 LDH 任务无法撤回，会继续跟踪。"
+            : "本地历史文件会保留。")
       )
     )
       return;
     try {
-      if (extension) await message({ type: "DELETE_RECORD", id: r.id });
+      let deletion = null;
+      if (extension) deletion = await message({ type: "DELETE_RECORD", id: r.id });
       else
         await api("/api/records/" + encodeURIComponent(r.id), {
           method: "DELETE"
         });
+      if (extension && deletion?.retained_submissions)
+        notice("本地记录已删除；" + deletion.retained_submissions + " 条已发送或结果不确定的 LDH 任务仍保留并继续跟踪。");
       selected = "";
       await load();
     } catch (e) {
@@ -503,3 +508,128 @@ $("restore").onchange = async (e) => {
   }
 };
 load();
+
+
+async function refreshLdhStatus() {
+  if (!extension) {
+    $("ldhConnectionState").textContent = "仅扩展版支持";
+    $("ldhNotice").textContent = "请在 Chrome / Edge 扩展管理页中使用 LDH 自动写入。";
+    return;
+  }
+  try {
+    const r = await message({ type: "LDH_GET_STATUS" });
+    const settings = r.settings || {};
+    $("ldhConnectionState").textContent = r.connected ? "已连接本机 LDH" : "未连接";
+    $("ldhDataset").replaceChildren();
+    const datasets = settings.datasets || [];
+    if (!datasets.length) {
+      const option = el("option", "没有可用数据集");
+      option.value = "";
+      $("ldhDataset").append(option);
+    } else {
+      for (const dataset of datasets) {
+        const option = el("option", dataset.dataset_key + " → " + dataset.target_key);
+        option.value = dataset.dataset_key;
+        $("ldhDataset").append(option);
+      }
+      $("ldhDataset").value = settings.dataset_key || datasets[0].dataset_key;
+    }
+    $("ldhDataset").disabled = !r.connected || !datasets.length;
+    $("ldhAutoSend").disabled = !r.connected || !datasets.length;
+    $("ldhAutoSend").checked = !!settings.auto_send;
+    $("ldhSync").disabled = !r.connected;
+    $("ldhImportExisting").disabled = !r.connected || !datasets.length;
+    $("ldhRetry").disabled = !r.connected || !(r.counts?.attention > 0);
+    $("ldhUnpair").disabled = !r.connected;
+    $("ldhQueueCount").textContent = "待处理 " + (r.counts?.queued || 0);
+    $("ldhDoneCount").textContent = "已写入 " + (r.counts?.completed || 0);
+    $("ldhAttentionCount").textContent = "需处理 " + (r.counts?.attention || 0);
+    const datasetGuidance = datasets.length > 1
+      ? "当前配置了多个数据集。首期建议只保留一个数据集并绑定一个 GPKG 文件/图层，避免同一插件分散写入多个文件。 "
+      : "";
+    $("ldhNotice").textContent = datasetGuidance + (r.connected
+      ? "地图覆盖层将从当前数据集绑定的 GPKG 读取当前视野内的 AOI。" +
+        (settings.auto_send ? " 新采集的 Polygon / MultiPolygon AOI 已开启自动写入。" : " 如需自动保存新采集 AOI，请开启自动写入。")
+      : "请先在 LDH 管理页面启用 aoi-atlas 插件、配置 GPKG 数据集并生成一次性配对码。");
+  } catch (e) {
+    $("ldhNotice").textContent = "读取 LDH 状态失败：" + e.message;
+  }
+}
+$("ldhPair").onclick = async () => {
+  try {
+    const granted = await chrome.permissions.request({
+      origins: ["http://127.0.0.1/*", "http://localhost/*"]
+    });
+    if (!granted) throw Error("未授予访问本机 LDH 的权限");
+    const code = $("ldhPairingCode").value.trim();
+    if (!code) throw Error("请粘贴 LDH 一次性配对码");
+    $("ldhPair").disabled = true;
+    const r = await message({ type: "LDH_PAIR", pairing_code: code });
+    $("ldhPairingCode").value = "";
+    notice("已连接 LDH，并读取到 " + (r.datasets?.length || 0) + " 个可用数据集。", true);
+    await refreshLdhStatus();
+  } catch (e) {
+    $("ldhNotice").textContent = "连接失败：" + e.message;
+  } finally {
+    $("ldhPair").disabled = false;
+  }
+};
+$("ldhRetry").onclick = async () => {
+  try {
+    $("ldhRetry").disabled = true;
+    const r = await message({ type: "LDH_RETRY_ATTENTION" });
+    await refreshLdhStatus();
+    $("ldhNotice").textContent = "已重新排入 " + r.reset + " 条可恢复记录；幂等冲突和内容变更项不会自动重试。";
+  } catch (e) {
+    $("ldhNotice").textContent = "重试失败：" + e.message;
+  }
+};
+async function saveLdhSettings() {
+  try {
+    await message({
+      type: "LDH_UPDATE_SETTINGS",
+      dataset_key: $("ldhDataset").value,
+      auto_send: $("ldhAutoSend").checked
+    });
+    await refreshLdhStatus();
+  } catch (e) {
+    $("ldhNotice").textContent = "设置保存失败：" + e.message;
+  }
+}
+$("ldhDataset").onchange = saveLdhSettings;
+$("ldhAutoSend").onchange = saveLdhSettings;
+$("ldhImportExisting").onclick = async () => {
+  if (!confirm("将浏览器本地已保存的高德、百度 AOI Polygon/MultiPolygon 导入当前 LDH 数据集？已有记录不会被自动覆盖；相同记录会按现有提交状态处理。")) return;
+  try {
+    $("ldhImportExisting").disabled = true;
+    const r = await message({ type: "LDH_QUEUE_EXISTING" });
+    await refreshLdhStatus();
+    $("ldhNotice").textContent = "历史 AOI 处理完成：共 " + r.total + " 条；新加入队列 " + r.queued + " 条；已有提交 " + r.unchanged + " 条；需处理 " + r.attention + " 条；失败 " + r.failed + " 条。";
+  } catch (e) {
+    $("ldhNotice").textContent = "导入已有 AOI 失败：" + e.message;
+  } finally {
+    $("ldhImportExisting").disabled = false;
+  }
+};
+$("ldhSync").onclick = async () => {
+  try {
+    $("ldhSync").disabled = true;
+    await message({ type: "LDH_SYNC_NOW" });
+    await refreshLdhStatus();
+    $("ldhNotice").textContent = "同步请求已执行；最终状态以 LDH 写入回执为准。";
+  } catch (e) {
+    $("ldhNotice").textContent = "同步失败：" + e.message;
+  } finally {
+    $("ldhSync").disabled = false;
+  }
+};
+$("ldhUnpair").onclick = async () => {
+  if (!confirm("断开 AOI Atlas 与 LDH 的连接？已有待处理记录会保留，但不会继续发送。")) return;
+  try {
+    await message({ type: "LDH_UNPAIR" });
+    await refreshLdhStatus();
+  } catch (e) {
+    $("ldhNotice").textContent = "断开失败：" + e.message;
+  }
+};
+refreshLdhStatus();

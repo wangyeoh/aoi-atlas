@@ -143,6 +143,13 @@
       t = Math.atan2(y, x) - 0.000003 * Math.cos(x * k);
     return [z * Math.cos(t), z * Math.sin(t)];
   }
+  function gcjToBd(p) {
+    const [x, y] = pair(p);
+    const k = (Math.PI * 3000) / 180;
+    const z = Math.hypot(x, y) + 0.00002 * Math.sin(y * k);
+    const t = Math.atan2(y, x) + 0.000003 * Math.cos(x * k);
+    return [z * Math.cos(t) + 0.0065, z * Math.sin(t) + 0.006];
+  }
   function toWgs(p, crs) {
     p = pair(p);
     if (crs === "BD09MC") p = mcToBd(p);
@@ -497,14 +504,28 @@
     let d = typeof data === "string" ? JSON.parse(data) : data;
     let u = new URL(url, "https://example.invalid");
     if (provider === "gaode") {
-      if (/poiInfo/i.test(u.pathname) && Array.isArray(d.data?.poi_list))
-        return {
-          mode: "search",
-          candidates: (d.data?.poi_list || [])
-            .filter((p) => p.id && p.name)
+      if (/poiInfo/i.test(u.pathname)) {
+        // AMap has returned both list envelopes and a single-POI envelope
+        // from this endpoint. Accept the captured native response shape too:
+        // { poi: { id, name, domain_list: [...] } }.
+        const list = Array.isArray(d.data?.poi_list)
+          ? d.data.poi_list
+          : Array.isArray(d.poi_list)
+            ? d.poi_list
+            : null;
+        if (list) {
+          const candidates = list
+            .filter((p) => p && p.id && p.name)
             .slice(0, 20)
-            .map(gaodeCandidate)
-        };
+            .map(gaodeCandidate);
+          return candidates.length
+            ? { mode: "search", candidates }
+            : null;
+        }
+        const poi = d.poi || d.data?.poi;
+        if (poi && poi.id && poi.name)
+          return { mode: "detail", candidates: [gaodeCandidate(poi)] };
+      }
       if (
         (u.pathname.includes("/detail/get/detail") ||
           /getPoiDetail|getDeepInfoPoi/.test(u.pathname)) &&
@@ -659,6 +680,7 @@
     mcToBd,
     wgsToGcj,
     gcjToWgs,
+    gcjToBd,
     bdToGcj,
     toWgs,
     normalize,

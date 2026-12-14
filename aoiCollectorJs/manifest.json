@@ -1,10 +1,14 @@
 {
   "manifest_version": 3,
   "name": "AOI Atlas · 多地图采集",
-  "version": "2.1.2",
+  "version": "2.2.0",
   "minimum_chrome_version": "111",
-  "description": "从高德、百度地图收集 AOI 边界，预览并导出 GeoJSON / CSV；腾讯支持地点。保留来源与质量标记，本地保存。",
-  "permissions": ["downloads"],
+  "description": "从高德、百度地图收集 AOI 边界，预览并导出 GeoJSON / CSV；支持自动写入本机 Local Data Hub。",
+  "permissions": ["downloads", "storage", "alarms"],
+  "optional_host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
   "host_permissions": [
     "https://gaode.com/*",
     "https://*.gaode.com/*",
@@ -35,7 +39,7 @@
         "https://map.baidu.com/*",
         "https://map.qq.com/*"
       ],
-      "js": ["core.js", "hook.js"],
+      "js": ["core.js", "hook.js", "overlay-main.js"],
       "run_at": "document_start",
       "world": "MAIN"
     },
