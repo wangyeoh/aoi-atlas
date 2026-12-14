@@ -221,6 +221,10 @@
     )
       return;
     const d = e.data;
+    if (d.status === "diagnostic") {
+      status(d.message || "已捕获地图请求，但尚未识别 AOI 数据。", true);
+      return;
+    }
     if (d.status === "verification") {
       items = [];
       selected = "";
