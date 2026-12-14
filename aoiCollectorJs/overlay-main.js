@@ -164,6 +164,15 @@
     if (geometry?.type === "MultiPolygon") return (geometry.coordinates || []).map(p => p?.[0]);
     return [];
   }
+  function toMapCoordinate(point) {
+    if (!Array.isArray(point) || point.length < 2 ||
+        !Number.isFinite(Number(point[0])) || !Number.isFinite(Number(point[1]))) {
+      throw Error("本地 AOI 坐标无效");
+    }
+    const wgs84 = [Number(point[0]), Number(point[1])];
+    if (provider === "gaode") return C.wgsToGcj(wgs84);
+    return C.gcjToBd(C.wgsToGcj(wgs84));
+  }
   function draw(data) {
     const map = findMap();
     if (!map) {
@@ -191,7 +200,7 @@
         try {
           let polygon;
           if (provider === "gaode") {
-            const path = ring.map(p => new Point(p[0], p[1]));
+            const path = ring.map(p => { const coordinate = toMapCoordinate(p); return new Point(coordinate[0], coordinate[1]); });
             polygon = new Polygon({
               path,
               strokeColor: "#168653",
@@ -205,7 +214,7 @@
             });
             map.add(polygon);
           } else {
-            const points = ring.map(p => new Point(p[0], p[1]));
+            const points = ring.map(p => { const coordinate = toMapCoordinate(p); return new Point(coordinate[0], coordinate[1]); });
             polygon = new Polygon(points, {
               strokeColor: "#168653",
               strokeWeight: 2,
