@@ -242,7 +242,31 @@
         typeof c.name === "string"
     );
     if (d.mode === "search") {
-      items = incoming;
+      // A later search response must not discard a boundary already obtained
+      // from a detail response for the same POI. Also collapse duplicate IDs.
+      const previous = new Map(items.map((item) => [item.poiid, item]));
+      const unique = new Map();
+      for (const c of incoming) {
+        const old = unique.get(c.poiid) || previous.get(c.poiid);
+        unique.set(c.poiid, {
+          ...old,
+          ...c,
+          source_geometry: c.source_geometry || old?.source_geometry,
+          raw_boundary: c.raw_boundary || old?.raw_boundary,
+          source_field: c.source_geometry ? c.source_field : old?.source_field,
+          source_quality: c.source_geometry
+            ? c.source_quality
+            : old?.source_quality || c.source_quality,
+          address: c.address || old?.address,
+          city: c.city || old?.city,
+          typecode: c.typecode || old?.typecode,
+          source_attributes: {
+            category: c.source_attributes?.category || old?.source_attributes?.category || "",
+            phone: c.source_attributes?.phone || old?.source_attributes?.phone || ""
+          }
+        });
+      }
+      items = [...unique.values()].slice(0, 20);
       selected = items[0]?.poiid || "";
     } else if (d.mode === "detail") {
       for (const c of incoming) {
