@@ -232,8 +232,11 @@
         }
       }
     }
+    const truncationNotice = data.truncated
+      ? "；当前视野数据超过 3000 条，仅显示前 3000 条，请放大地图范围查看其余区域"
+      : "";
     sendStatus(drawn
-      ? "地图已绘制 " + drawn + " 个绿色边界片段。"
+      ? "地图已绘制 " + drawn + " 个绿色边界片段" + truncationNotice + "。"
       : "本地没有可显示的 AOI 边界。", drawn);
     return true;
   }
