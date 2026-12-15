@@ -64,7 +64,24 @@
       return;
     }
     const requestId = ++overlayRequest;
-    if (label) label.firstChild.textContent = "正在从本地 GPKG 读取当前视野… ";
+    if (label) label.firstChild.textContent = "正在读取本地采集记录和 GPKG… ";
+    let localRecords = [];
+    let localError = "";
+    let gpkgRecords = [];
+    let gpkgError = "";
+    try {
+      const local = await new Promise((resolve, reject) => {
+        chrome.runtime.sendMessage({ type: "GET_LOCAL_OVERLAY_DATA", bbox: currentBbox }, result => {
+          if (chrome.runtime.lastError) reject(Error(chrome.runtime.lastError.message));
+          else resolve(result);
+        });
+      });
+      if (!local?.ok || !Array.isArray(local.records))
+        throw Error(local?.error || "读取插件本地记录失败");
+      localRecords = local.records;
+    } catch (error) {
+      localError = error.message;
+    }
     try {
       const response = await new Promise((resolve, reject) => {
         chrome.runtime.sendMessage({ type: "GET_OVERLAY_DATA", bbox: currentBbox }, result => {
@@ -72,54 +89,70 @@
           else resolve(result);
         });
       });
-      if (requestId !== overlayRequest) return;
       if (!response?.ok || !Array.isArray(response.records))
         throw Error(response?.error || "本地 GPKG 读取失败");
-      savedIds = new Set(Array.isArray(response.record_ids) ? response.record_ids : response.records.map(record => record.id));
-      let totalPoints = 0;
-      let skippedPointLimit = 0;
-      let skippedInvalid = 0;
-      const records = [];
-      for (const record of response.records) {
-        const geometry = record.geometry;
-        const polys = geometry?.type === "Polygon"
-          ? [geometry.coordinates]
-          : geometry?.type === "MultiPolygon" ? geometry.coordinates : [];
-        const count = polys.reduce((n, poly) => n + (poly || []).reduce((m, ring) => m + (ring?.length || 0), 0), 0);
-        if (!count) {
-          skippedInvalid++;
-          continue;
-        }
-        if (totalPoints + count > 150000) {
-          skippedPointLimit++;
-          continue;
-        }
-        totalPoints += count;
-        // Keep the LDH/GPKG geometry in WGS-84 here. overlay-main owns the
-        // single provider-specific conversion immediately before drawing.
-        records.push({ id: record.id, name: record.name, geometry });
-      }
-      window.postMessage({
-        channel: "AOI_ATLAS_OVERLAY_DATA",
-        provider,
-        records,
-        total: response.records.length,
-        displayed: records.length,
-        truncated: !!response.truncated,
-        skippedPointLimit,
-        skippedInvalid
-      }, location.origin);
-      if (label) label.firstChild.textContent =
-        "本地 GPKG 当前视野 " + response.records.length + " 条；本次显示 " +
-        records.length + " 条" +
-        (skippedPointLimit ? "；点数上限跳过 " + skippedPointLimit + " 条" : "") +
-        (skippedInvalid ? "；无有效面几何 " + skippedInvalid + " 条" : "") +
-        (response.truncated ? "；读取结果已截断" : "") + "。";
-      render();
+      gpkgRecords = response.records;
+      savedIds = new Set(Array.isArray(response.record_ids) ? response.record_ids : gpkgRecords.map(record => record.id));
+      var gpkgTruncated = !!response.truncated;
     } catch (error) {
-      if (requestId !== overlayRequest) return;
-      if (label) label.firstChild.textContent = "GPKG 覆盖层读取失败：" + error.message;
+      gpkgError = error.message;
+      savedIds = new Set();
     }
+    if (requestId !== overlayRequest) return;
+
+    // GPKG is authoritative. Local IndexedDB records fill the gap until
+    // their corresponding write is confirmed; exact stable IDs prevent duplicates.
+    const merged = new Map();
+    for (const record of gpkgRecords) merged.set(record.id, { ...record, local_pending: false });
+    for (const record of localRecords) {
+      if (!merged.has(record.id))
+        merged.set(record.id, { ...record, local_pending: true });
+    }
+
+    let totalPoints = 0;
+    let skippedPointLimit = 0;
+    let skippedInvalid = 0;
+    const records = [];
+    for (const record of merged.values()) {
+      const geometry = record.geometry;
+      const polys = geometry?.type === "Polygon"
+        ? [geometry.coordinates]
+        : geometry?.type === "MultiPolygon" ? geometry.coordinates : [];
+      const count = polys.reduce((n, poly) => n + (poly || []).reduce((m, ring) => m + (ring?.length || 0), 0), 0);
+      if (!count) {
+        skippedInvalid++;
+        continue;
+      }
+      if (totalPoints + count > 150000) {
+        skippedPointLimit++;
+        continue;
+      }
+      totalPoints += count;
+      records.push({ id: record.id, name: record.name, geometry, local_pending: !!record.local_pending });
+    }
+    window.postMessage({
+      channel: "AOI_ATLAS_OVERLAY_DATA",
+      provider,
+      records,
+      total: merged.size,
+      displayed: records.length,
+      truncated: !!gpkgTruncated,
+      skippedPointLimit,
+      skippedInvalid
+    }, location.origin);
+    const localOnlyCount = localRecords.filter(record => !savedIds.has(record.id)).length;
+    const parts = [
+      "当前视野显示 " + records.length + " 条 AOI",
+      "GPKG " + gpkgRecords.length + " 条",
+      "插件本地待写入 " + localOnlyCount + " 条"
+    ];
+    if (gpkgError) parts.push("GPKG读取失败：" + gpkgError);
+    if (localError) parts.push("本地记录读取失败：" + localError);
+    if (skippedPointLimit) parts.push("点数上限跳过 " + skippedPointLimit + " 条");
+    if (skippedInvalid) parts.push("无有效面几何 " + skippedInvalid + " 条");
+    if (gpkgTruncated) parts.push("GPKG读取结果已截断");
+    if (label) label.firstChild.textContent = parts.join("；") + "。";
+    render();
   }
   async function refreshOverlayUntilSaved(recordId, remaining = 12) {
     await refreshOverlay();
