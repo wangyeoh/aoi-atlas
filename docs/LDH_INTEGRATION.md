@@ -1,6 +1,6 @@
 # AOI Atlas → Local Data Hub 自动写入
 
-本说明对应 AOI Atlas 2.2.0 的 LDH 集成分支。集成只负责把 AOI Atlas 已经整理好的 WGS-84 Polygon / MultiPolygon 交给 LDH；采集、坐标处理和 AOI 业务逻辑仍由 AOI Atlas 负责，文件路由和写盘由 LDH 负责。
+本说明对应 AOI Atlas 2.3.0 的 LDH 集成分支（HEAD `6e647df`）。集成只负责把 AOI Atlas 已经整理好的 WGS-84 Polygon / MultiPolygon 交给 LDH；采集、坐标处理和 AOI 业务逻辑仍由 AOI Atlas 负责，文件路由和写盘由 LDH 负责。面向日常使用的快速说明见 `docs/LDH_USER_GUIDE.zh-CN.md`。
 
 ## 目前支持范围
 
@@ -104,7 +104,7 @@ LDH 只会为当前配对客户端通过自身账本管理的记录返回可信�
 - 目前界面显示汇总数量，不提供逐条 outbox 管理、历史 AOI 批量补发或单条人工重试入口。LDH 支持 `feature_create` 和带版本校验的 `feature_update`：只更新当前客户端拥有且账本摘要匹配的记录；外部修改、旧版本冲突或无可信账本时拒绝覆盖。
 - 当前 LDH 地址使用默认端口 8765；自定义端口支持待补。
 - 2 MiB 以上的大 AOI 需要未来明确的分块协议；当前不会擅自拆分几何。
-- 这次是代码接入，不代表已经完成真实浏览器到 GPKG 的端到端验证。
+- 2.3.0 已完成真实浏览器到 GPKG 的端到端验证：高德“解放公园”159 点、百度“湖北省博物馆”81 点均取得 `committed` receipt 并在 GPKG 中复核到要素。证据见 `docs/testing/reports/AOI-ATLAS-REAL-DUAL-SOURCE-LANDING-001_REPORT.md`。
 
 ## 历史 GPKG AOI 显式认领（首版代码已接通，待实机核验）
 
@@ -112,4 +112,4 @@ LDH 只会为当前配对客户端通过自身账本管理的记录返回可信�
 
 目标交互不是新增 POI 搜索：用户仍使用百度/高德原生地图浏览；在 GPKG 覆盖层点击某个 AOI 后，详情面板显示其 record_key 和管理状态。只有未被 LDH 管理的记录才显示“纳入 AOI Atlas 管理”。用户确认后，插件把当前 Feature 的内容摘要与 record_key 发送给 LDH。LDH 必须重新读取同一条记录、核对摘要、检查唯一性，并且只建立当前配对客户端的版本账本，不改写 GPKG 原要素。认领成功后该 AOI 才能使用 feature_update。
 
-实现路径：用户点击地图覆盖层中的 AOI，插件通过受控 record_key API 查询版本；未被管理的记录显示“纳入 AOI Atlas 管理”，用户二次确认后生成 `feature_adopt` Outbox 项。LDH 在 GPKG 事务中重新核验唯一键和用户确认时的内容摘要，只写入账本，不修改原 Feature。只有收到 LDH committed receipt 后，才视为认领成功。\n\n协议细节见 LDH 仓库 `docs/specs/S-009_EXISTING_GPKG_FEATURE_ADOPTION.md`。首版代码已提交，但尚未完成 Windows GDAL/OGR 和百度/高德真实页面验证；不得把“已入队”误报为“已认领”。
+实现路径：用户点击地图覆盖层中的 AOI，插件通过受控 record_key API 查询版本；未被管理的记录显示“纳入 AOI Atlas 管理”，用户二次确认后生成 `feature_adopt` Outbox 项。LDH 在 GPKG 事务中重新核验唯一键和用户确认时的内容摘要，只写入账本，不修改原 Feature。只有收到 LDH committed receipt 后，才视为认领成功。\n\n协议细节见 LDH 仓库 `docs/specs/S-009_EXISTING_GPKG_FEATURE_ADOPTION.md`。认领链路已有实现，但仍需单独实机验收；不得把“已入队”误报为“已认领”。
