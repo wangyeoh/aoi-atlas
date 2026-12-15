@@ -260,7 +260,9 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
           throw error;
         }
         if (!Array.isArray(page.features)) throw Error("LDH 返回的要素数据格式无效");
+        let consumedPageFeatures = 0;
         for (const feature of page.features) {
+          consumedPageFeatures++;
           const properties = feature?.properties || {};
           if (!["Polygon", "MultiPolygon"].includes(feature?.geometry?.type)) continue;
           const id = String(properties.record_key ?? feature.id ?? "");
@@ -272,9 +274,17 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
           });
           if (records.length >= 3000) break;
         }
-        if (!page.has_more || !Number.isInteger(page.next_offset)) break;
+        if (records.length >= 3000) {
+          // The cap may be reached in the middle of a response page. In that
+          // case page.has_more alone is insufficient: remaining features in
+          // this already-fetched page would otherwise be silently omitted.
+          truncated = consumedPageFeatures < page.features.length || !!page.has_more;
+          break;
+        }
+        if (!page.has_more) break;
+        if (!Number.isInteger(page.next_offset) || page.next_offset <= offset)
+          throw Error("LDH 分页游标无效，已停止读取以避免静默漏页");
         offset = page.next_offset;
-        if (records.length >= 3000) { truncated = true; break; }
       }
       return {
         ok: true,
