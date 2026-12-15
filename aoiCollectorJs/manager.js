@@ -324,8 +324,13 @@ async function load() {
     let migration;
     if (extension) {
       const r = await message({ type: "GET_ALL" });
+      if (!Array.isArray(r.data)) throw Error("扩展未返回本地采集记录列表");
       records = r.data;
       migration = r.migration;
+      if (r.migration_error) {
+        // Migration metadata is informational; it must not hide local records.
+        console.warn("AOI Atlas migration status unavailable:", r.migration_error);
+      }
     } else {
       records = await api("/api/list");
       migration = (await api("/api/status")).migration;
@@ -345,12 +350,17 @@ async function load() {
       fit();
       map.__fitted = true;
     }
-    if (migration?.failures?.length)
+    if (migration?.failures?.length) {
       notice(
         "有 " +
           migration.failures.length +
           " 条旧记录未能迁移，旧数据库已保留，请先备份核实。"
       );
+    } else if (extension && records.length === 0) {
+      notice(
+        "当前扩展的本地采集记录为 0 条。若原版 AOI Atlas 中仍有记录，请先在原版工作台点击“完整备份”，再在此处使用“恢复备份”。不同扩展 ID 的本地数据不会自动共享。"
+      );
+    }
   } catch (e) {
     notice("读取失败：" + e.message);
   }
