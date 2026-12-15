@@ -183,6 +183,12 @@ async function enqueueRecord(record, force = false) {
             error: "该 AOI 不属于当前 LDH 配对客户端管理，或没有可核验的历史账本；为避免覆盖现有 GPKG 数据，暂不能自动更新。"
           };
         }
+        if (lookup.feature_version.legacy_hash_backfilled === true) {
+          return {
+            queued: false,
+            error: "该 AOI 的旧版 LDH 账本缺少历史内容摘要，已核对并建立当前 GPKG 版本基准。本次不会自动覆盖；请先核对 GPKG 中的该记录，确认后再次触发提交。"
+          };
+        }
         expectedHash = lookup.feature_version.feature_content_hash;
       } catch (error) {
         return {
