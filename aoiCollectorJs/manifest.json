@@ -1,10 +1,14 @@
 {
   "manifest_version": 3,
   "name": "AOI Atlas · 多地图采集",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "minimum_chrome_version": "111",
   "description": "从高德、百度地图收集 AOI 边界，预览并导出 GeoJSON / CSV；支持自动写入本机 Local Data Hub。",
-  "permissions": ["downloads", "storage", "alarms"],
+  "permissions": [
+    "downloads",
+    "storage",
+    "alarms"
+  ],
   "optional_host_permissions": [
     "http://127.0.0.1/*",
     "http://localhost/*"
@@ -17,10 +21,14 @@
     "https://map.baidu.com/*",
     "https://map.qq.com/*"
   ],
-  "background": { "service_worker": "background.js" },
+  "background": {
+    "service_worker": "background.js"
+  },
   "web_accessible_resources": [
     {
-      "resources": ["images/aoi-logo.svg"],
+      "resources": [
+        "images/aoi-logo.svg"
+      ],
       "matches": [
         "https://*.gaode.com/*",
         "https://*.amap.com/*",
@@ -39,7 +47,11 @@
         "https://map.baidu.com/*",
         "https://map.qq.com/*"
       ],
-      "js": ["core.js", "hook.js", "overlay-main.js"],
+      "js": [
+        "core.js",
+        "hook.js",
+        "overlay-main.js"
+      ],
       "run_at": "document_start",
       "world": "MAIN"
     },
@@ -52,7 +64,10 @@
         "https://map.baidu.com/*",
         "https://map.qq.com/*"
       ],
-      "js": ["core.js", "panel.js"],
+      "js": [
+        "core.js",
+        "panel.js"
+      ],
       "run_at": "document_idle"
     }
   ],
