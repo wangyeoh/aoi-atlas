@@ -686,6 +686,23 @@
         : r.geometry.coordinates
     ).reduce((n, p) => n + p.reduce((m, x) => m + x.length, 0), 0);
   }
+  function ldhConnectionState(token, settings) {
+    const value = settings || {};
+    const datasets = Array.isArray(value.datasets) ? value.datasets : [];
+    if (!token) return { connected: false, reason: "missing_token" };
+    if (!datasets.length) return { connected: false, reason: "missing_datasets" };
+    if (!value.dataset_key || !datasets.some(d => d.dataset_key === value.dataset_key))
+      return { connected: false, reason: "missing_dataset_selection" };
+    return { connected: true, reason: "ok" };
+  }
+  function clearStaleEmptyNotice(notice, currentRecords) {
+    if (!notice || !Array.isArray(currentRecords) || !currentRecords.length) return false;
+    if (!String(notice.textContent || "").startsWith("当前扩展的本地采集记录为 0 条")) return false;
+    notice.hidden = true;
+    notice.textContent = "";
+    notice.className = "";
+    return true;
+  }
   return {
     PROVIDERS,
     MC_BANDS,
@@ -705,6 +722,8 @@
     legacy,
     feature,
     countPoints,
-    inside
+    inside,
+    ldhConnectionState,
+    clearStaleEmptyNotice
   };
 });

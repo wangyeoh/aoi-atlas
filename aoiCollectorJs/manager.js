@@ -338,6 +338,7 @@ async function load() {
     records.sort((a, b) =>
       (b.created_at || "").localeCompare(a.created_at || "")
     );
+    C.clearStaleEmptyNotice($("notice"), records);
     $("aoiCount").textContent = records.filter((r) => r.kind === "aoi").length;
     $("poiCount").textContent = records.filter((r) => r.kind === "poi").length;
     $("sourceCount").textContent = new Set(records.map((r) => r.provider)).size;
@@ -552,20 +553,24 @@ async function refreshLdhStatus() {
     $("ldhDataset").disabled = !r.connected || !datasets.length;
     $("ldhAutoSend").disabled = !r.connected || !datasets.length;
     $("ldhAutoSend").checked = !!settings.auto_send;
-    $("ldhSync").disabled = !r.connected;
+    $("ldhSync").disabled = !r.token_present;
     $("ldhImportExisting").disabled = !r.connected || !datasets.length;
-    $("ldhRetry").disabled = !r.connected || !(r.counts?.attention > 0);
-    $("ldhUnpair").disabled = !r.connected;
+    $("ldhRetry").disabled = !r.token_present || !(r.counts?.attention > 0);
+    $("ldhUnpair").disabled = !r.token_present;
     $("ldhQueueCount").textContent = "待处理 " + (r.counts?.queued || 0);
     $("ldhDoneCount").textContent = "已写入 " + (r.counts?.completed || 0);
     $("ldhAttentionCount").textContent = "需处理 " + (r.counts?.attention || 0);
     const datasetGuidance = datasets.length > 1
       ? "当前配置了多个数据集。首期建议只保留一个数据集并绑定一个 GPKG 文件/图层，避免同一插件分散写入多个文件。 "
       : "";
+    const reasonNotices = {
+      missing_datasets: "LDH 配对仍有效，但未读取到可用数据集；请在 LDH 管理页面配置数据集后重新连接。",
+      missing_dataset_selection: "LDH 配对仍有效，但当前没有可用的写入目标数据集；请重新选择数据集。"
+    };
     $("ldhNotice").textContent = datasetGuidance + (r.connected
       ? "地图覆盖层将从当前数据集绑定的 GPKG 读取当前视野内的 AOI。" +
         (settings.auto_send ? " 新采集的 Polygon / MultiPolygon AOI 已开启自动写入。" : " 如需自动保存新采集 AOI，请开启自动写入。")
-      : "请先在 LDH 管理页面启用 aoi-atlas 插件、配置 GPKG 数据集并生成一次性配对码。");
+      : (reasonNotices[r.reason] || "请先在 LDH 管理页面启用 aoi-atlas 插件、配置 GPKG 数据集并生成一次性配对码。"));
   } catch (e) {
     $("ldhNotice").textContent = "读取 LDH 状态失败：" + e.message;
   }

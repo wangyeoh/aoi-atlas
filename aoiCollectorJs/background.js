@@ -598,7 +598,9 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
       const token = await getToken();
       const settings = await metaGet("ldh_settings");
       const outbox = (await query("readonly", s => s.getAll(), "outbox")) || [];
-      return { ok: true, connected: !!token, settings: settings?.value || { auto_send: false, dataset_key: "", datasets: [] },
+      const state = C.ldhConnectionState(token, settings?.value);
+      return { ok: true, connected: state.connected, reason: state.reason, token_present: !!token,
+        settings: settings?.value || { auto_send: false, dataset_key: "", datasets: [] },
         counts: { queued: outbox.filter(x => ["queued","retry","sending","accepted","writing"].includes(x.state)).length,
           completed: outbox.filter(x => x.state === "completed").length,
           attention: outbox.filter(x => x.state === "attention").length } };

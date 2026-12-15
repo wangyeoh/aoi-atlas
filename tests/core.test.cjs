@@ -313,3 +313,40 @@ test("real Tencent landmark search and independent detail preserve source IDs an
     null
   );
 });
+
+test("LDH connection state requires a usable dataset, not just a token", () => {
+  assert.deepEqual(C.ldhConnectionState("", { datasets: [{ dataset_key: "aoi" }], dataset_key: "aoi" }), {
+    connected: false,
+    reason: "missing_token"
+  });
+  assert.deepEqual(C.ldhConnectionState("token", null), {
+    connected: false,
+    reason: "missing_datasets"
+  });
+  assert.deepEqual(C.ldhConnectionState("token", {
+    datasets: [{ dataset_key: "aoi" }],
+    dataset_key: "another"
+  }), { connected: false, reason: "missing_dataset_selection" });
+  assert.deepEqual(C.ldhConnectionState("token", {
+    datasets: [{ dataset_key: "aoi" }],
+    dataset_key: "aoi"
+  }), { connected: true, reason: "ok" });
+});
+
+test("stale empty-collection notice clears once local records are loaded", () => {
+  const notice = {
+    hidden: false,
+    textContent: "当前扩展的本地采集记录为 0 条。请先采集。",
+    className: ""
+  };
+  assert.equal(C.clearStaleEmptyNotice(notice, []), false);
+  assert.equal(notice.hidden, false);
+  assert.equal(C.clearStaleEmptyNotice(notice, [{ id: "gaode:1" }]), true);
+  assert.equal(notice.hidden, true);
+  assert.equal(notice.textContent, "");
+  assert.equal(notice.className, "");
+
+  const unrelated = { hidden: false, textContent: "已恢复 1 条记录。", className: "success" };
+  assert.equal(C.clearStaleEmptyNotice(unrelated, [{ id: "gaode:1" }]), false);
+  assert.equal(unrelated.textContent, "已恢复 1 条记录。");
+});
