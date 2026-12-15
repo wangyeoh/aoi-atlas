@@ -235,7 +235,7 @@
               fillOpacity: 0.08,
               zIndex: 50,
               bubble: false,
-              clickable: false
+              clickable: true
             });
             map.add(polygon);
           } else {
@@ -247,10 +247,22 @@
               strokeOpacity: 0.9,
               fillColor: "#35ad72",
               fillOpacity: 0.08,
-              enableClicking: false
+              enableClicking: true
             });
             map.addOverlay(polygon);
           }
+          const onFeatureClick = () => {
+            window.postMessage({
+              channel: "AOI_ATLAS_FEATURE_CLICK",
+              provider,
+              record_key: record.id,
+              name: record.name || record.id
+            }, location.origin);
+          };
+          if (provider === "gaode" && typeof polygon.on === "function")
+            polygon.on("click", onFeatureClick);
+          else if (provider === "baidu" && typeof polygon.addEventListener === "function")
+            polygon.addEventListener("click", onFeatureClick);
           overlays.push(polygon);
           drawn++;
         } catch (error) {
