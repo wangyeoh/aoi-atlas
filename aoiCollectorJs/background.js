@@ -178,15 +178,49 @@ async function enqueueRecord(record, force = false) {
   syncOutbox().catch(console.error);
   return result;
 }
-async function syncOutbox() {
+async function updateOutbox(submissionId, mutate) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("outbox", "readwrite");
+    const store = tx.objectStore("outbox");
+    let result = null;
+    const request = store.get(submissionId);
+    request.onsuccess = () => {
+      const current = request.result;
+      if (!current) return;
+      mutate(current);
+      store.put(current);
+      result = current;
+    };
+    tx.oncomplete = () => resolve(result);
+    tx.onerror = () => reject(tx.error || Error("Outbox 状态更新失败"));
+    tx.onabort = () => reject(tx.error || Error("Outbox 状态更新已中止"));
+  });
+}
+let syncPromise = null;
+function syncOutbox() {
+  if (syncPromise) return syncPromise;
+  syncPromise = syncOutboxInternal().finally(() => { syncPromise = null; });
+  return syncPromise;
+}
+async function syncOutboxInternal() {
   const token = await getToken();
   if (!token) return;
   const rows = (await query("readonly", s => s.getAll(), "outbox")) || [];
   const now = Date.now();
-  for (const item of rows) {
+  for (const snapshot of rows) {
+    let item = snapshot;
     try {
       if (item.state === "queued" || item.state === "retry") {
         if ((item.next_attempt_at || 0) > now) continue;
+        // Claim the row before sending. A concurrent save then knows that the
+        // original payload may already be in flight and must not replace it.
+        item = await updateOutbox(item.submission_id, current => {
+          if (!["queued", "retry"].includes(current.state) || (current.next_attempt_at || 0) > now) return;
+          current.state = "sending";
+          current.sending_at = new Date().toISOString();
+        });
+        if (!item || item.state !== "sending") continue;
         const envelope = {
           protocol_version: item.protocol_version,
           plugin_id: item.plugin_id,
@@ -196,51 +230,61 @@ async function syncOutbox() {
           metadata: item.metadata
         };
         const ack = await ldhFetch("/api/v1/ingest", { method: "POST", body: JSON.stringify(envelope) }, token);
-        item.task_id = ack.task_id;
-        item.state = "accepted";
-        item.last_error = "";
-        item.accepted_at = new Date().toISOString();
-        await query("readwrite", s => s.put(item), "outbox");
+        item = await updateOutbox(item.submission_id, current => {
+          current.task_id = ack.task_id;
+          current.state = current.pending_revision ? "attention" : "accepted";
+          current.last_error = current.pending_revision
+            ? "原提交正在写入；检测到更新版本待人工处理"
+            : "";
+          current.accepted_at = new Date().toISOString();
+        });
       }
-      if (item.task_id && ["accepted", "writing", "retry", "attention"].includes(item.state)) {
+      if (item?.task_id && ["accepted", "sending", "writing", "retry", "attention"].includes(item.state)) {
         const task = await ldhFetch("/api/v1/tasks/" + encodeURIComponent(item.task_id), {}, token);
-        item.task_status = task.status || task.task?.status || "";
+        const taskStatus = task.status || task.task?.status || "";
         const receiptValue = task.receipt || task.receipt_id || task.task?.receipt || task.task?.receipt_id;
         const receiptId = typeof receiptValue === "string" ? receiptValue : receiptValue?.receipt_id || receiptValue?.id;
-        if (item.task_status === "committed" && receiptId) {
-          const receipt = await ldhFetch("/api/v1/receipts/" + encodeURIComponent(receiptId), {}, token);
-          item.receipt = receipt.receipt_json || receipt;
-          item.receipt_id = receiptId;
-          item.state = item.pending_revision ? "attention" : "completed";
-          item.completed_at = new Date().toISOString();
-          item.last_error = item.pending_revision
-            ? "原提交已写入，但该 AOI 有更新版本待人工处理；当前 LDH feature_create 不支持覆盖"
-            : "";
-        } else if (["failed", "uncertain", "reconciliation_required", "needs_reconciliation", "needs_attention"].includes(item.task_status)) {
-          item.state = "attention";
-          item.last_error = task.error || task.task?.error || ("LDH 状态：" + item.task_status);
-        } else {
-          item.state = item.pending_revision ? "attention" : "writing";
+        let receipt = null;
+        if (taskStatus === "committed" && receiptId) {
+          const receiptResponse = await ldhFetch("/api/v1/receipts/" + encodeURIComponent(receiptId), {}, token);
+          receipt = receiptResponse.receipt_json || receiptResponse;
         }
-        await query("readwrite", s => s.put(item), "outbox");
+        item = await updateOutbox(item.submission_id, current => {
+          current.task_status = taskStatus;
+          if (receipt) {
+            current.receipt = receipt;
+            current.receipt_id = receiptId;
+            current.state = current.pending_revision ? "attention" : "completed";
+            current.completed_at = new Date().toISOString();
+            current.last_error = current.pending_revision
+              ? "原提交已写入，但该 AOI 有更新版本待人工处理；当前 LDH feature_create 不支持覆盖"
+              : "";
+          } else if (["failed", "uncertain", "reconciliation_required", "needs_reconciliation", "needs_attention"].includes(taskStatus)) {
+            current.state = "attention";
+            current.last_error = task.error || task.task?.error || ("LDH 状态：" + taskStatus);
+          } else {
+            current.state = current.pending_revision ? "attention" : "writing";
+          }
+        });
       }
     } catch (e) {
-      if (e.status === 404) {
-        item.state = "attention";
-        item.last_error = "LDH 未找到对应任务，已保留本地提交记录，请人工核对";
-      } else if (e.status === 401 || e.status === 403) {
-        item.state = "attention";
-        item.last_error = "连接凭据失效或本机服务拒绝请求，请重新配对";
-      } else if (e.status === 400 || e.status === 409 || e.status === 422) {
-        item.state = "attention";
-        item.last_error = e.message;
-      } else {
-        item.state = "retry";
-        item.attempts = (item.attempts || 0) + 1;
-        item.next_attempt_at = Date.now() + Math.min(15 * 60 * 1000, 5000 * (2 ** Math.min(item.attempts, 8)));
-        item.last_error = e.message;
-      }
-      await query("readwrite", s => s.put(item), "outbox");
+      await updateOutbox(snapshot.submission_id, current => {
+        if (e.status === 404) {
+          current.state = "attention";
+          current.last_error = "LDH 未找到对应任务，已保留本地提交记录，请人工核对";
+        } else if (e.status === 401 || e.status === 403) {
+          current.state = "attention";
+          current.last_error = "连接凭据失效或本机服务拒绝请求，请重新配对";
+        } else if (e.status === 400 || e.status === 409 || e.status === 422) {
+          current.state = "attention";
+          current.last_error = e.message;
+        } else {
+          current.state = "retry";
+          current.attempts = (current.attempts || 0) + 1;
+          current.next_attempt_at = Date.now() + Math.min(15 * 60 * 1000, 5000 * (2 ** Math.min(current.attempts, 8)));
+          current.last_error = e.message;
+        }
+      });
     }
   }
 }
