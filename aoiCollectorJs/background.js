@@ -211,12 +211,12 @@ async function syncOutboxInternal() {
   for (const snapshot of rows) {
     let item = snapshot;
     try {
-      if (item.state === "queued" || item.state === "retry") {
+      if (["queued", "retry", "sending"].includes(item.state)) {
         if ((item.next_attempt_at || 0) > now) continue;
         // Claim the row before sending. A concurrent save then knows that the
         // original payload may already be in flight and must not replace it.
         item = await updateOutbox(item.submission_id, current => {
-          if (!["queued", "retry"].includes(current.state) || (current.next_attempt_at || 0) > now) return;
+          if (!(["queued", "retry"].includes(current.state) || (current.state === "sending" && Date.now() - Date.parse(current.sending_at || 0) > 60000)) || (current.next_attempt_at || 0) > now) return;
           current.state = "sending";
           current.sending_at = new Date().toISOString();
         });
@@ -452,7 +452,7 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
       const settings = await metaGet("ldh_settings");
       const outbox = (await query("readonly", s => s.getAll(), "outbox")) || [];
       return { ok: true, connected: !!token, settings: settings?.value || { auto_send: false, dataset_key: "", datasets: [] },
-        counts: { queued: outbox.filter(x => ["queued","retry","accepted","writing"].includes(x.state)).length,
+        counts: { queued: outbox.filter(x => ["queued","retry","sending","accepted","writing"].includes(x.state)).length,
           completed: outbox.filter(x => x.state === "completed").length,
           attention: outbox.filter(x => x.state === "attention").length } };
     }
