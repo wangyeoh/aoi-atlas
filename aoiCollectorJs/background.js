@@ -159,6 +159,10 @@ async function enqueueRecord(record, force = false) {
     })[0];
   let envelope;
   if (completed) {
+    const latestCandidate = await makeSubmission(record, datasetKey, "feature_create");
+    if (JSON.stringify(completed.payload?.data) === JSON.stringify(latestCandidate.payload.data)) {
+      return { queued: true, existing: true, unchanged: true, submission_id: completed.submission_id };
+    }
     const expectedHash = completed.receipt?.result?.handler_metadata?.feature_content_hash;
     if (!expectedHash) {
       return {
