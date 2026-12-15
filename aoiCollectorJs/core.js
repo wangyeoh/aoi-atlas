@@ -401,7 +401,15 @@
             raw
               .split("_")
               .filter(Boolean)
-              .map((s) => s.split(",").map(Number))
+              .map((segment) => {
+                const values = segment.split(",");
+                if (values.length !== 2 || values.some((value) => !value.trim()))
+                  throw Error("高德边界坐标格式无效");
+                const point = values.map(Number);
+                if (point.some((value) => !Number.isFinite(value)))
+                  throw Error("高德边界坐标不是有效数值");
+                return point;
+              })
           ]
         };
       } catch {
@@ -433,8 +441,14 @@
     const rings = parts[2].split(";").filter(Boolean);
     if (rings.length !== 1 || !rings[0].startsWith("1-"))
       throw Error("尚未验证此百度多环编码");
-    const nums = rings[0].slice(2).split(",").map(Number);
-    if (nums.length % 2) throw Error("百度边界坐标不成对");
+    const tokens = rings[0].slice(2).split(",");
+    if (
+      tokens.length < 6 ||
+      tokens.length % 2 ||
+      tokens.some((value) => !value.trim() || !Number.isFinite(Number(value)))
+    )
+      throw Error("百度边界坐标缺失、无效或不成对");
+    const nums = tokens.map(Number);
     const points = [];
     for (let i = 0; i < nums.length; i += 2)
       points.push([nums[i], nums[i + 1]]);
