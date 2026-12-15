@@ -378,6 +378,49 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
     }
     if (msg.type === "GET_COUNT" && provider)
       return { ok: true, count: await query("readonly", s => s.count()) };
+
+    if (msg.type === "GET_FEATURE_VERSION" && ["gaode", "baidu"].includes(provider)) {
+      const recordKey = String(msg.record_key || "").trim();
+      if (!recordKey || recordKey.length > 512) throw Error("AOI 记录标识无效");
+      const token = await getToken();
+      const settings = (await metaGet("ldh_settings"))?.value || {};
+      const datasetKey = settings.dataset_key || "";
+      if (!token || !datasetKey) throw Error("请先连接 LDH 并选择 GPKG 数据集");
+      const params = new URLSearchParams({ record_key: recordKey });
+      const result = await ldhFetch("/api/v1/datasets/" + encodeURIComponent(datasetKey) + "/features?" + params.toString(), {}, token);
+      const feature = Array.isArray(result.features) ? result.features[0] : null;
+      if (!feature || !result.feature_version) throw Error("LDH 未返回该 AOI 的当前版本");
+      return { ok: true, dataset_key: datasetKey, feature, feature_version: result.feature_version };
+    }
+    if (msg.type === "ADOPT_FEATURE" && ["gaode", "baidu"].includes(provider)) {
+      const recordKey = String(msg.record_key || "").trim();
+      const expectedHash = String(msg.expected_content_hash || "").toLowerCase();
+      if (!recordKey || recordKey.length > 512 || !/^[0-9a-f]{64}$/.test(expectedHash)) throw Error("认领目标或版本摘要无效");
+      const token = await getToken();
+      const settings = (await metaGet("ldh_settings"))?.value || {};
+      const datasetKey = settings.dataset_key || "";
+      if (!token || !datasetKey) throw Error("请先连接 LDH 并选择 GPKG 数据集");
+      const payload = { operation: "feature_adopt", record_key: recordKey, expected_content_hash: expectedHash };
+      const identity = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(datasetKey + "\n" + recordKey + "\n" + expectedHash));
+      const identityHash = Array.from(new Uint8Array(identity), b => b.toString(16).padStart(2, "0")).join("");
+      const submissionId = "adopt-" + identityHash;
+      const envelope = { protocol_version: "1", plugin_id: "com.cloudcollection.aoi-atlas", dataset_key: datasetKey, submission_id: submissionId, payload, metadata: { source_record_id: recordKey, provider, operation: "feature_adopt" } };
+      const db = await openDB();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction("outbox", "readwrite");
+        const store = tx.objectStore("outbox");
+        const request = store.get(submissionId);
+        request.onsuccess = () => {
+          if (!request.result) store.put({ ...envelope, source_record_id: null, state: "queued", created_at: new Date().toISOString(), attempts: 0, next_attempt_at: 0 });
+        };
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error || Error("认领任务入队失败"));
+        tx.onabort = () => reject(tx.error || Error("认领任务入队中止"));
+      });
+      chrome.alarms.create("ldh-sync", { periodInMinutes: 1 });
+      syncOutbox().catch(console.error);
+      return { ok: true, queued: true, submission_id: submissionId };
+    }
     if (msg.type === "GET_OVERLAY_DATA" && ["gaode", "baidu"].includes(provider)) {
       const bbox = Array.isArray(msg.bbox) ? msg.bbox.map(Number) : [];
       if (bbox.length !== 4 || !bbox.every(Number.isFinite) ||
