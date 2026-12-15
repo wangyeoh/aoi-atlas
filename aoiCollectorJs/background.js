@@ -133,6 +133,11 @@ async function enqueueRecord(record, force = false) {
     const current = active[active.length - 1];
     const candidate = await makeSubmission(record, datasetKey, "feature_create");
     if (JSON.stringify(current.payload?.data) === JSON.stringify(candidate.payload.data)) {
+      await updateOutbox(current.submission_id, item => {
+        item.pending_revision = null;
+        item.pending_revision_metadata = null;
+        item.last_error = "";
+      });
       return { queued: true, existing: true, submission_id: current.submission_id };
     }
     await updateOutbox(current.submission_id, item => {
@@ -300,6 +305,7 @@ async function syncOutboxInternal() {
               current.pending_revision = null;
               current.pending_revision_metadata = null;
               if (!nextRevision.queued) {
+                current.state = "attention";
                 current.last_error = nextRevision.error || "更新版本未能进入队列";
               }
             });
