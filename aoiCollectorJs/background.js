@@ -119,24 +119,64 @@ async function enqueueRecord(record, force = false) {
   const envelope = await makeSubmission(record, settings.value.dataset_key);
   if (new TextEncoder().encode(JSON.stringify(envelope)).byteLength > 2 * 1024 * 1024)
     throw Error("该 AOI 超过 LDH 单次接收上限 2 MiB，已保留本地记录，暂不能自动发送");
-  const existing = await query("readonly", s => s.get(envelope.submission_id), "outbox");
-  if (existing && JSON.stringify(existing.payload) !== JSON.stringify(envelope.payload)) {
-    existing.state = "attention";
-    existing.pending_revision = envelope.payload;
-    existing.last_error = "该 AOI 已有提交记录，但本次内容发生变化。当前 LDH feature_create 不支持覆盖已有 record_key，请人工处理后再提交。";
-    await query("readwrite", s => s.put(existing), "outbox");
-    return { queued: false, error: existing.last_error };
-  }
-  if (existing) return { queued: true, existing: true, submission_id: envelope.submission_id };
-  if (!existing) {
-    await query("readwrite", s => s.put({
-      ...envelope, source_record_id: record.id, state: "queued",
-      created_at: new Date().toISOString(), attempts: 0, next_attempt_at: 0
-    }), "outbox");
-  }
+  // Read/modify/write in one IndexedDB transaction. Separate readonly and
+  // readwrite transactions can race when two tabs save revisions of one AOI.
+  const db = await openDB();
+  const result = await new Promise((resolve, reject) => {
+    const tx = db.transaction("outbox", "readwrite");
+    const store = tx.objectStore("outbox");
+    let outcome;
+    const request = store.get(envelope.submission_id);
+    request.onsuccess = () => {
+      const existing = request.result;
+      if (!existing) {
+        store.put({
+          ...envelope, source_record_id: record.id, state: "queued",
+          created_at: new Date().toISOString(), attempts: 0, next_attempt_at: 0
+        });
+        outcome = { queued: true, submission_id: envelope.submission_id };
+        return;
+      }
+      const samePayload = JSON.stringify(existing.payload) === JSON.stringify(envelope.payload);
+      if (samePayload) {
+        if (existing.pending_revision) {
+          // The user reverted the local geometry to the already-submitted
+          // version; the pending replacement is no longer current.
+          existing.pending_revision = null;
+          existing.last_error = "";
+          existing.state = existing.task_status === "committed" ? "completed"
+            : existing.task_id ? "writing" : existing.state;
+          store.put(existing);
+        }
+        outcome = { queued: true, existing: true, submission_id: envelope.submission_id };
+        return;
+      }
+      if (existing.state === "queued" && !existing.task_id && !(existing.attempts || 0)) {
+        // Nothing has been sent to LDH yet, so replacing the queued payload
+        // is safe and avoids a false manual-conflict state.
+        store.put({
+          ...existing, ...envelope, source_record_id: record.id,
+          state: "queued", pending_revision: null, last_error: "",
+          updated_at: new Date().toISOString()
+        });
+        outcome = { queued: true, existing: true, submission_id: envelope.submission_id, replaced_unsent: true };
+        return;
+      }
+      existing.state = "attention";
+      existing.pending_revision = envelope.payload;
+      existing.pending_revision_metadata = envelope.metadata;
+      existing.last_error = "该 AOI 已有提交记录，但本次内容发生变化。原提交可能已发送或写入；当前 LDH feature_create 不支持覆盖已有 record_key，请人工处理后再提交。";
+      store.put(existing);
+      outcome = { queued: false, error: existing.last_error };
+    };
+    tx.oncomplete = () => resolve(outcome);
+    tx.onerror = () => reject(tx.error || Error("Outbox 更新失败"));
+    tx.onabort = () => reject(tx.error || Error("Outbox 更新已中止"));
+  });
+  if (!result.queued) return result;
   chrome.alarms.create("ldh-sync", { periodInMinutes: 1 });
   syncOutbox().catch(console.error);
-  return { queued: true, submission_id: envelope.submission_id };
+  return result;
 }
 async function syncOutbox() {
   const token = await getToken();
