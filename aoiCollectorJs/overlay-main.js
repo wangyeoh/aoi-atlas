@@ -176,8 +176,7 @@
       ? [geometry.coordinates]
       : geometry?.type === "MultiPolygon" ? geometry.coordinates || [] : [];
     return polygons.map(rings => ({
-      outer: Array.isArray(rings) ? rings[0] : null,
-      hasHoles: Array.isArray(rings) && rings.length > 1
+      rings: Array.isArray(rings) ? rings : []
     }));
   }
   function toMapCoordinate(point) {
@@ -210,29 +209,25 @@
       clear();
     }
     let drawn = 0;
-    let skippedHoles = 0;
     let skippedInvalid = 0;
     let skippedDrawErrors = 0;
     for (const record of (data.records || [])) {
       for (const part of polygonParts(record.geometry)) {
-        // Drawing only the exterior ring would incorrectly fill interior
-        // holes. Until both provider adapters support verified hole rendering,
-        // skip that polygon part rather than show a false coverage area.
-        if (part.hasHoles) {
-          skippedHoles++;
-          continue;
-        }
-        const ring = part.outer;
-        if (!Array.isArray(ring) || ring.length < 4) {
+        if (!part.rings.length || part.rings.some(ring => !Array.isArray(ring) || ring.length < 4)) {
           skippedInvalid++;
           continue;
         }
         try {
+          const paths = part.rings.map(ring =>
+            ring.map(point => {
+              const coordinate = toMapCoordinate(point);
+              return new Point(coordinate[0], coordinate[1]);
+            })
+          );
           let polygon;
           if (provider === "gaode") {
-            const path = ring.map(p => { const coordinate = toMapCoordinate(p); return new Point(coordinate[0], coordinate[1]); });
             polygon = new Polygon({
-              path,
+              path: paths.length === 1 ? paths[0] : paths,
               strokeColor: "#168653",
               strokeWeight: 2,
               strokeOpacity: 0.9,
@@ -244,8 +239,9 @@
             });
             map.add(polygon);
           } else {
-            const points = ring.map(p => { const coordinate = toMapCoordinate(p); return new Point(coordinate[0], coordinate[1]); });
-            polygon = new Polygon(points, {
+            // BMap Polygon accepts a flat path for ordinary polygons and a
+            // nested path array for an exterior ring plus interior holes.
+            polygon = new Polygon(paths.length === 1 ? paths[0] : paths, {
               strokeColor: "#168653",
               strokeWeight: 2,
               strokeOpacity: 0.9,
@@ -267,13 +263,12 @@
       ? "；LDH 查询结果已截断，请放大地图范围查看其余区域"
       : "";
     const skippedTotal = (data.skippedPointLimit || 0) +
-      (data.skippedInvalid || 0) + skippedHoles + skippedInvalid + skippedDrawErrors;
+      (data.skippedInvalid || 0) + skippedInvalid + skippedDrawErrors;
     const skippedNotice = skippedTotal
       ? "；未绘制 " + skippedTotal + " 个几何部分（读取点数上限 " +
         (data.skippedPointLimit || 0) + " 条，无效记录 " +
-        (data.skippedInvalid || 0) + " 条，含孔洞 " + skippedHoles +
-        " 个，外环无效 " + skippedInvalid + " 个，绘制异常 " +
-        skippedDrawErrors + " 个）"
+        (data.skippedInvalid || 0) + " 条，环结构无效 " + skippedInvalid +
+        " 个，绘制异常 " + skippedDrawErrors + " 个）"
       : "";
     sendStatus(drawn
       ? "地图已绘制 " + drawn + " 个绿色边界片段" + truncationNotice + skippedNotice + "。"
