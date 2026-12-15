@@ -159,10 +159,14 @@
     }
     overlays = [];
   }
-  function shells(geometry) {
-    if (geometry?.type === "Polygon") return [geometry.coordinates?.[0]];
-    if (geometry?.type === "MultiPolygon") return (geometry.coordinates || []).map(p => p?.[0]);
-    return [];
+  function polygonParts(geometry) {
+    const polygons = geometry?.type === "Polygon"
+      ? [geometry.coordinates]
+      : geometry?.type === "MultiPolygon" ? geometry.coordinates || [] : [];
+    return polygons.map(rings => ({
+      outer: Array.isArray(rings) ? rings[0] : null,
+      hasHoles: Array.isArray(rings) && rings.length > 1
+    }));
   }
   function toMapCoordinate(point) {
     if (!Array.isArray(point) || point.length < 2 ||
@@ -194,9 +198,23 @@
       clear();
     }
     let drawn = 0;
+    let skippedHoles = 0;
+    let skippedInvalid = 0;
+    let skippedDrawErrors = 0;
     for (const record of (data.records || [])) {
-      for (const ring of shells(record.geometry)) {
-        if (!Array.isArray(ring) || ring.length < 4) continue;
+      for (const part of polygonParts(record.geometry)) {
+        // Drawing only the exterior ring would incorrectly fill interior
+        // holes. Until both provider adapters support verified hole rendering,
+        // skip that polygon part rather than show a false coverage area.
+        if (part.hasHoles) {
+          skippedHoles++;
+          continue;
+        }
+        const ring = part.outer;
+        if (!Array.isArray(ring) || ring.length < 4) {
+          skippedInvalid++;
+          continue;
+        }
         try {
           let polygon;
           if (provider === "gaode") {
@@ -228,6 +246,7 @@
           overlays.push(polygon);
           drawn++;
         } catch (error) {
+          skippedDrawErrors++;
           console.debug("[AOI Atlas] overlay skipped", error);
         }
       }
@@ -235,10 +254,14 @@
     const truncationNotice = data.truncated
       ? "；LDH 查询结果已截断，请放大地图范围查看其余区域"
       : "";
-    const skippedNotice = (data.skippedPointLimit || data.skippedInvalid)
-      ? "；插件未绘制 " + ((data.skippedPointLimit || 0) + (data.skippedInvalid || 0)) +
-        " 条（点数上限 " + (data.skippedPointLimit || 0) +
-        " 条，无有效面几何 " + (data.skippedInvalid || 0) + " 条）"
+    const skippedTotal = (data.skippedPointLimit || 0) +
+      (data.skippedInvalid || 0) + skippedHoles + skippedInvalid + skippedDrawErrors;
+    const skippedNotice = skippedTotal
+      ? "；未绘制 " + skippedTotal + " 个几何部分（读取点数上限 " +
+        (data.skippedPointLimit || 0) + " 条，无效记录 " +
+        (data.skippedInvalid || 0) + " 条，含孔洞 " + skippedHoles +
+        " 个，外环无效 " + skippedInvalid + " 个，绘制异常 " +
+        skippedDrawErrors + " 个）"
       : "";
     sendStatus(drawn
       ? "地图已绘制 " + drawn + " 个绿色边界片段" + truncationNotice + skippedNotice + "。"
