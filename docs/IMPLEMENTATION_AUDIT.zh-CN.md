@@ -26,6 +26,7 @@
 - 查阅百度地图 JSAPI 4.0 Polygon 文档和高德 Maps JSAPI Polygon 文档，二者均明确支持一个外环加多个内环的路径数组。
 - 现在插件按 Polygon/MultiPolygon 的每个独立面分别绘制，并将该面的所有环一并传给地图 API；百度/高德坐标转换仍对每个点只执行一次。
 - 无效环结构仍明确跳过并计入状态提示。
+- 官方依据：百度 JSAPI 4.0 多边形孔洞说明（https://lbs.baidu.com/docs/jsapi?title=jsapi4/guide/overlaypolygon/polygon）；高德 Polygon Reference（https://lbs.amap.com/api/maps-javascript-api/reference/vector/polygon）。
 - 这是依据官方接口文档实施的代码修复；尚未在真实百度/高德网页上目视验证渲染效果。若实际加载的百度旧版 JSAPI 不支持嵌套路径，需要针对该版本单独降级或提示，不能假设所有历史版本都支持。
 - 对应提交：`e429bcf`。
 
