@@ -596,11 +596,28 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
     }
     if (msg.type === "LDH_GET_STATUS") {
       const token = await getToken();
-      const settings = await metaGet("ldh_settings");
+      const stored = await metaGet("ldh_settings");
+      const settings = { auto_send: false, dataset_key: "", datasets: [], ...(stored?.value || {}) };
       const outbox = (await query("readonly", s => s.getAll(), "outbox")) || [];
-      const state = C.ldhConnectionState(token, settings?.value);
-      return { ok: true, connected: state.connected, reason: state.reason, token_present: !!token,
-        settings: settings?.value || { auto_send: false, dataset_key: "", datasets: [] },
+      let credentialError = token ? "credential_not_verified" : "missing_token";
+      if (token) {
+        try {
+          const config = await ldhFetch("/api/v1/plugin-config", {}, token);
+          const pluginConfig = (Array.isArray(config.plugins) ? config.plugins : [])
+            .find(item => item?.plugin_id === "com.cloudcollection.aoi-atlas");
+          if (!pluginConfig || !Array.isArray(pluginConfig.datasets))
+            throw Object.assign(Error("插件配置未包含可用数据集"), { status: 404 });
+          settings.datasets = pluginConfig.datasets;
+          credentialError = "";
+        } catch (error) {
+          credentialError = error?.status === 401 || error?.status === 403
+            ? "invalid_credential" : "credential_not_verified";
+        }
+      }
+      const state = C.ldhConnectionState(credentialError ? "" : token, settings);
+      return { ok: true, connected: state.connected,
+        reason: credentialError || state.reason, token_present: !!token,
+        settings,
         counts: { queued: outbox.filter(x => ["queued","retry","sending","accepted","writing"].includes(x.state)).length,
           completed: outbox.filter(x => x.state === "completed").length,
           attention: outbox.filter(x => x.state === "attention").length } };

@@ -564,6 +564,8 @@ async function refreshLdhStatus() {
       ? "当前配置了多个数据集。首期建议只保留一个数据集并绑定一个 GPKG 文件/图层，避免同一插件分散写入多个文件。 "
       : "";
     const reasonNotices = {
+      invalid_credential: "本地保存的 LDH 凭据已失效，请重新生成配对码并连接。",
+      credential_not_verified: "暂时无法验证 LDH 凭据，请确认本机 LDH 服务正在运行，然后重试。",
       missing_datasets: "LDH 配对仍有效，但未读取到可用数据集；请在 LDH 管理页面配置数据集后重新连接。",
       missing_dataset_selection: "LDH 配对仍有效，但当前没有可用的写入目标数据集；请重新选择数据集。"
     };
