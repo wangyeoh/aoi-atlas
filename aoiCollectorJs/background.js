@@ -215,12 +215,14 @@ async function syncOutboxInternal() {
         if ((item.next_attempt_at || 0) > now) continue;
         // Claim the row before sending. A concurrent save then knows that the
         // original payload may already be in flight and must not replace it.
+        const claimToken = crypto.randomUUID();
         item = await updateOutbox(item.submission_id, current => {
           if (!(["queued", "retry"].includes(current.state) || (current.state === "sending" && Date.now() - Date.parse(current.sending_at || 0) > 60000)) || (current.next_attempt_at || 0) > now) return;
           current.state = "sending";
           current.sending_at = new Date().toISOString();
+          current.sync_claim_token = claimToken;
         });
-        if (!item || item.state !== "sending") continue;
+        if (!item || item.sync_claim_token !== claimToken) continue;
         const envelope = {
           protocol_version: item.protocol_version,
           plugin_id: item.plugin_id,
@@ -237,6 +239,7 @@ async function syncOutboxInternal() {
             ? "原提交正在写入；检测到更新版本待人工处理"
             : "";
           current.accepted_at = new Date().toISOString();
+          current.sync_claim_token = null;
         });
       }
       if (item?.task_id && ["accepted", "sending", "writing", "retry", "attention"].includes(item.state)) {
@@ -269,6 +272,7 @@ async function syncOutboxInternal() {
       }
     } catch (e) {
       await updateOutbox(snapshot.submission_id, current => {
+        current.sync_claim_token = null;
         if (e.status === 404) {
           current.state = "attention";
           current.last_error = "LDH 未找到对应任务，已保留本地提交记录，请人工核对";
