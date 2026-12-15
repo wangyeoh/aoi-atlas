@@ -83,14 +83,14 @@ async function ldhFetch(path, options = {}, token = "") {
   }
   return data;
 }
-async function makeSubmission(record, datasetKey) {
+async function makeSubmission(record, datasetKey, operation = "feature_create", expectedContentHash = null) {
   if (record.kind !== "aoi" || !["Polygon", "MultiPolygon"].includes(record.geometry?.type))
     throw Error("只有 Polygon / MultiPolygon AOI 可以写入 GPKG");
   const feature = C.feature(record);
   const recordKey = record.id;
   const properties = { ...feature.properties, record_key: recordKey };
   const payload = {
-    operation: "feature_create",
+    operation,
     record_key: recordKey,
     data: {
       format: "geojson-feature",
@@ -99,12 +99,17 @@ async function makeSubmission(record, datasetKey) {
       properties
     }
   };
+  if (operation === "feature_update") {
+    if (typeof expectedContentHash !== "string" || !/^[0-9a-f]{64}$/i.test(expectedContentHash))
+      throw Error("缺少可信的 GPKG 当前版本摘要，暂不能更新该 AOI");
+    payload.expected_content_hash = expectedContentHash;
+  }
   const payloadJson = JSON.stringify(payload);
   const payloadDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payloadJson));
   const payloadHash = Array.from(new Uint8Array(payloadDigest), b => b.toString(16).padStart(2, "0")).join("");
   const identityDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(datasetKey + "\\n" + recordKey));
   const identityHash = Array.from(new Uint8Array(identityDigest), b => b.toString(16).padStart(2, "0")).join("");
-  const submissionId = "aoi-" + identityHash;
+  const submissionId = "aoi-" + identityHash + "-" + payloadHash.slice(0, 24);
   return {
     protocol_version: "1", plugin_id: "com.cloudcollection.aoi-atlas", dataset_key: datasetKey,
     submission_id: submissionId, payload,
@@ -116,67 +121,81 @@ async function enqueueRecord(record, force = false) {
   if (!force && !settings?.value?.auto_send) return { queued: false };
   const token = await getToken();
   if (!token || !settings.value.dataset_key) return { queued: false };
-  const envelope = await makeSubmission(record, settings.value.dataset_key);
+  const datasetKey = settings.value.dataset_key;
+  const rows = (await query("readonly", s => s.getAll(), "outbox")) || [];
+  const sameRecord = rows.filter(item =>
+    item.dataset_key === datasetKey && item.payload?.record_key === record.id
+  );
+  const active = sameRecord
+    .filter(item => ["queued", "retry", "sending", "accepted", "writing"].includes(item.state))
+    .sort((a, b) => Date.parse(a.created_at || 0) - Date.parse(b.created_at || 0));
+  if (active.length) {
+    const current = active[active.length - 1];
+    const candidate = await makeSubmission(record, datasetKey, "feature_create");
+    if (JSON.stringify(current.payload?.data) === JSON.stringify(candidate.payload.data)) {
+      return { queued: true, existing: true, submission_id: current.submission_id };
+    }
+    await updateOutbox(current.submission_id, item => {
+      item.pending_revision = candidate.payload;
+      item.pending_revision_metadata = candidate.metadata;
+      item.last_error = "检测到更新版本，将在当前写入完成后自动提交";
+    });
+    return { queued: true, pending_revision: true, submission_id: current.submission_id };
+  }
+
+  const blocked = sameRecord.find(item =>
+    item.state === "attention" && item.task_status !== "failed"
+  );
+  if (blocked) {
+    return { queued: false, error: blocked.last_error || "该 AOI 有未核实的历史提交，请先处理后再更新" };
+  }
+
+  const completed = sameRecord
+    .filter(item => item.state === "completed" && item.receipt?.status === "committed")
+    .sort((a, b) => {
+      const ar = Number(a.receipt?.result?.handler_metadata?.revision || 0);
+      const br = Number(b.receipt?.result?.handler_metadata?.revision || 0);
+      return br - ar || Date.parse(b.completed_at || 0) - Date.parse(a.completed_at || 0);
+    })[0];
+  let envelope;
+  if (completed) {
+    const expectedHash = completed.receipt?.result?.handler_metadata?.feature_content_hash;
+    if (!expectedHash) {
+      return {
+        queued: false,
+        error: "该 AOI 的历史回执没有版本摘要。为避免覆盖外部修改，暂不能自动更新；需要先从 LDH 重新读取可信版本。"
+      };
+    }
+    envelope = await makeSubmission(record, datasetKey, "feature_update", expectedHash);
+  } else {
+    envelope = await makeSubmission(record, datasetKey, "feature_create");
+  }
+
   if (new TextEncoder().encode(JSON.stringify(envelope)).byteLength > 2 * 1024 * 1024)
     throw Error("该 AOI 超过 LDH 单次接收上限 2 MiB，已保留本地记录，暂不能自动发送");
-  // Read/modify/write in one IndexedDB transaction. Separate readonly and
-  // readwrite transactions can race when two tabs save revisions of one AOI.
+  const existing = rows.find(item => item.submission_id === envelope.submission_id);
+  if (existing) {
+    if (JSON.stringify(existing.payload) !== JSON.stringify(envelope.payload))
+      return { queued: false, error: "本地提交身份与内容不一致，已停止自动发送" };
+    if (existing.state === "completed") return { queued: true, existing: true, submission_id: existing.submission_id };
+    if (existing.state === "attention") return { queued: false, error: existing.last_error || "该版本需要人工处理" };
+    return { queued: true, existing: true, submission_id: existing.submission_id };
+  }
+
   const db = await openDB();
-  const result = await new Promise((resolve, reject) => {
+  await new Promise((resolve, reject) => {
     const tx = db.transaction("outbox", "readwrite");
-    const store = tx.objectStore("outbox");
-    let outcome;
-    const request = store.get(envelope.submission_id);
-    request.onsuccess = () => {
-      const existing = request.result;
-      if (!existing) {
-        store.put({
-          ...envelope, source_record_id: record.id, state: "queued",
-          created_at: new Date().toISOString(), attempts: 0, next_attempt_at: 0
-        });
-        outcome = { queued: true, submission_id: envelope.submission_id };
-        return;
-      }
-      const samePayload = JSON.stringify(existing.payload) === JSON.stringify(envelope.payload);
-      if (samePayload) {
-        if (existing.pending_revision) {
-          // The user reverted the local geometry to the already-submitted
-          // version; the pending replacement is no longer current.
-          existing.pending_revision = null;
-          existing.last_error = "";
-          existing.state = existing.task_status === "committed" ? "completed"
-            : existing.task_id ? "writing" : existing.state;
-          store.put(existing);
-        }
-        outcome = { queued: true, existing: true, submission_id: envelope.submission_id };
-        return;
-      }
-      if (existing.state === "queued" && !existing.task_id && !(existing.attempts || 0)) {
-        // Nothing has been sent to LDH yet, so replacing the queued payload
-        // is safe and avoids a false manual-conflict state.
-        store.put({
-          ...existing, ...envelope, source_record_id: record.id,
-          state: "queued", pending_revision: null, last_error: "",
-          updated_at: new Date().toISOString()
-        });
-        outcome = { queued: true, existing: true, submission_id: envelope.submission_id, replaced_unsent: true };
-        return;
-      }
-      existing.state = "attention";
-      existing.pending_revision = envelope.payload;
-      existing.pending_revision_metadata = envelope.metadata;
-      existing.last_error = "该 AOI 已有提交记录，但本次内容发生变化。原提交可能已发送或写入；当前 LDH feature_create 不支持覆盖已有 record_key，请人工处理后再提交。";
-      store.put(existing);
-      outcome = { queued: false, error: existing.last_error };
-    };
-    tx.oncomplete = () => resolve(outcome);
-    tx.onerror = () => reject(tx.error || Error("Outbox 更新失败"));
-    tx.onabort = () => reject(tx.error || Error("Outbox 更新已中止"));
+    tx.objectStore("outbox").put({
+      ...envelope, source_record_id: record.id, state: "queued",
+      created_at: new Date().toISOString(), attempts: 0, next_attempt_at: 0
+    });
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error || Error("Outbox 写入失败"));
+    tx.onabort = () => reject(tx.error || Error("Outbox 写入事务中止"));
   });
-  if (!result.queued) return result;
   chrome.alarms.create("ldh-sync", { periodInMinutes: 1 });
   syncOutbox().catch(console.error);
-  return result;
+  return { queued: true, submission_id: envelope.submission_id, operation: envelope.payload.operation };
 }
 async function updateOutbox(submissionId, mutate) {
   const db = await openDB();
@@ -252,23 +271,36 @@ async function syncOutboxInternal() {
           const receiptResponse = await ldhFetch("/api/v1/receipts/" + encodeURIComponent(receiptId), {}, token);
           receipt = receiptResponse.receipt_json || receiptResponse;
         }
+        let schedulePendingRevision = false;
         item = await updateOutbox(item.submission_id, current => {
           current.task_status = taskStatus;
           if (receipt) {
             current.receipt = receipt;
             current.receipt_id = receiptId;
-            current.state = current.pending_revision ? "attention" : "completed";
+            current.state = "completed";
             current.completed_at = new Date().toISOString();
-            current.last_error = current.pending_revision
-              ? "原提交已写入，但该 AOI 有更新版本待人工处理；当前 LDH feature_create 不支持覆盖"
-              : "";
+            current.last_error = "";
+            schedulePendingRevision = !!current.pending_revision;
           } else if (["failed", "uncertain", "reconciliation_required", "needs_reconciliation", "needs_attention"].includes(taskStatus)) {
             current.state = "attention";
             current.last_error = task.error || task.task?.error || ("LDH 状态：" + taskStatus);
           } else {
-            current.state = current.pending_revision ? "attention" : "writing";
+            current.state = "writing";
           }
         });
+        if (receipt && schedulePendingRevision && item?.source_record_id) {
+          const latestRecord = await query("readonly", store => store.get(item.source_record_id), "records");
+          if (latestRecord) {
+            const nextRevision = await enqueueRecord(latestRecord, true);
+            await updateOutbox(item.submission_id, current => {
+              current.pending_revision = null;
+              current.pending_revision_metadata = null;
+              if (!nextRevision.queued) {
+                current.last_error = nextRevision.error || "更新版本未能进入队列";
+              }
+            });
+          }
+        }
       }
     } catch (e) {
       await updateOutbox(snapshot.submission_id, current => {
