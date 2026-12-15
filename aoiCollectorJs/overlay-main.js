@@ -94,12 +94,21 @@
       const southwest = readCoordinate(bounds && bounds.getSouthWest && bounds.getSouthWest());
       const northeast = readCoordinate(bounds && bounds.getNorthEast && bounds.getNorthEast());
       if (!southwest || !northeast) return;
+      // Baidu's getBounds() corner points carry Baidu Mercator (BD09MC)
+      // coordinates, not BD09LL degrees. Feeding raw Mercator values into
+      // bdToGcj throws "经纬度超出范围" and the whole viewport message is
+      // dropped. Detect the projected range and convert through BD09MC so
+      // both the old (degree) and new (Mercator) Baidu behaviours work.
+      const mercatorLike =
+        Math.abs(southwest[0]) > 180 || Math.abs(southwest[1]) > 90 ||
+        Math.abs(northeast[0]) > 180 || Math.abs(northeast[1]) > 90;
+      const baiduCrs = mercatorLike ? "BD09MC" : "BD09LL";
       const corners = [
         southwest,
         [northeast[0], southwest[1]],
         [southwest[0], northeast[1]],
         northeast
-      ].map(point => C.toWgs(point, provider === "gaode" ? "GCJ02" : "BD09LL"));
+      ].map(point => C.toWgs(point, provider === "gaode" ? "GCJ02" : baiduCrs));
       const bbox = [
         Math.min(...corners.map(point => point[0])),
         Math.min(...corners.map(point => point[1])),
