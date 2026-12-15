@@ -47,6 +47,15 @@
 - 现在改为使用后台规范化保存结果返回的 `r.id`，与 GPKG 中的 `record_key` 一致。
 - 对应提交：`3a02a14`。
 
+### 10. Outbox 同一 AOI 更新版本处理
+- 原逻辑只要同一 submission_id 的 payload 发生变化就进入 attention；即使原记录仍在本地 queued 队列、从未发送，也会错误要求人工处理。
+- 原先先用 readonly transaction 读取、再单独 readwrite 写入，多个页面同时保存同一 AOI 时存在读改写竞态。
+- 现在在同一个 IndexedDB readwrite transaction 内完成读取和更新，避免并发保存互相覆盖。
+- 如果记录仍是 queued、无 task_id 且 attempts=0，确认尚未发送，可以安全替换队列中的 payload。
+- 如果原提交可能已经发送/写入，仍保留原提交并将新版本存入 pending_revision，进入 attention；不伪装成 GPKG 已更新。
+- 如果用户将本地几何改回已提交版本，则清除过时 pending_revision。
+- 这仍不提供 GPKG 更新能力；真正更新需后续定义并实现明确的 feature_update 协议和回执语义。
+
 ## 当前实现判断
 
 | 能力 | 当前代码判断 | 说明 |
