@@ -60,10 +60,10 @@
         }
         return;
       }
-      if (result.mode === "search") {
-        if (seq < lastSearch) return;
-        lastSearch = seq;
-      }
+      // Ignore late responses from an older search, including detail requests.
+      // Otherwise a previous POI detail can be merged into the newly displayed results.
+      if (seq < lastSearch) return;
+      if (result.mode === "search") lastSearch = seq;
       latest = { channel: "AOI_COLLECTOR_V2", provider, ...result };
       window.postMessage(latest, location.origin);
     } catch (e) {
