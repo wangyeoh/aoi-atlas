@@ -13,7 +13,8 @@
     savedIds = new Set(),
     currentBbox = null,
     viewportTimer = null,
-    overlayRequest = 0;
+    overlayRequest = 0,
+    adoptionTarget = null;
   const host = document.createElement("div");
   host.id = "aoi-collector-panel";
   host.style.cssText = "position:fixed;right:22px;top:90px;z-index:2147483647;";
@@ -41,7 +42,11 @@
     .foot{margin-top:12px;color:#716b63;font-size:11px;line-height:1.7}
     .overlay-status{margin-top:8px;padding-top:8px;border-top:1px solid #e4dfd6;color:#26734d;font-size:11px;line-height:1.6}
     .overlay-status button{border:0;background:none;padding:0;margin-left:6px;color:#8e422e;text-decoration:underline;font:inherit;cursor:pointer}
-  </style><section class="panel"><div class="head"><img alt="AOI" width="36" height="36"><div class="heading"><b>AOI Atlas · 多地图采集</b><small></small></div><button class="fold" title="收起">−</button></div><div class="body"><p class="label">当前地点</p><select aria-label="选择地图捕获地点"></select><div class="name">等待地图地点</div><div class="address">请使用百度/高德地图原生搜索或直接点击地点；插件会自动识别。</div><div class="status" role="status">等待页面返回地点信息</div><button class="save" disabled>采集当前边界</button><div class="foot"></div><div class="overlay-status" role="status">正在读取已采集 AOI… <button type="button">刷新覆盖</button></div></div></section>`;
+    .adopt-box{display:none;margin-top:10px;padding:10px 12px;border:1px solid #d8cbbb;border-radius:8px;background:#f7f2e9;font-size:12px;line-height:1.6}
+    .adopt-box button{width:100%;margin-top:8px;padding:9px;border:0;border-radius:7px;background:#526d58;color:#fff;font:inherit;cursor:pointer}
+    .adopt-box button:disabled{opacity:.5;cursor:default}
+    .adopt-note{color:#716b63}
+  </style><section class="panel"><div class="head"><img alt="AOI" width="36" height="36"><div class="heading"><b>AOI Atlas · 多地图采集</b><small></small></div><button class="fold" title="收起">−</button></div><div class="body"><p class="label">当前地点</p><select aria-label="选择地图捕获地点"></select><div class="name">等待地图地点</div><div class="address">请使用百度/高德地图原生搜索或直接点击地点；插件会自动识别。</div><div class="status" role="status">等待页面返回地点信息</div><button class="save" disabled>采集当前边界</button><div class="foot"></div><div class="overlay-status" role="status">正在读取已采集 AOI… <button type="button">刷新覆盖</button></div><div class="adopt-box" role="group" aria-label="历史 AOI 管理"><div class="adopt-note"></div><button type="button">纳入 AOI Atlas 管理</button></div></div></section>`;
   shadow.querySelector(".head img").src = logo;
   const $ = (s) => shadow.querySelector(s);
   $(".head small").textContent =
@@ -147,6 +152,71 @@
     const label = $(".overlay-status");
     if (label) label.firstChild.textContent = event.data.message;
   });
+  async function inspectAdoption(recordKey, name) {
+    const box = $(".adopt-box");
+    const note = $(".adopt-note");
+    const button = $(".adopt-box button");
+    adoptionTarget = null;
+    box.style.display = "block";
+    button.disabled = true;
+    button.style.display = "block";
+    note.textContent = "正在核对本地 GPKG 中的 AOI 版本…";
+    try {
+      const result = await new Promise((resolve, reject) => {
+        chrome.runtime.sendMessage({ type: "GET_FEATURE_VERSION", record_key: recordKey }, response => {
+          if (chrome.runtime.lastError) reject(Error(chrome.runtime.lastError.message));
+          else if (!response?.ok) reject(Error(response?.error || "读取 AOI 版本失败"));
+          else resolve(response);
+        });
+      });
+      const version = result.feature_version;
+      if (version.managed === true) {
+        note.textContent = name + " 已纳入 LDH 管理，可通过正常采集流程更新。";
+        button.style.display = "none";
+        return;
+      }
+      const hash = version.feature_content_hash;
+      if (!/^[0-9a-f]{64}$/i.test(hash || "")) throw Error("LDH 未提供可核验的 AOI 内容摘要，不能认领");
+      adoptionTarget = { record_key: recordKey, expected_content_hash: hash };
+      note.textContent = "已找到未纳入管理的本地 AOI：" + name + "。认领只建立版本账本，不修改 GPKG 原始几何和属性。";
+      button.style.display = "block";
+      button.disabled = false;
+    } catch (error) {
+      note.textContent = "无法认领：" + error.message;
+      button.style.display = "none";
+    }
+  }
+  window.addEventListener("message", event => {
+    if (event.source !== window || event.origin !== location.origin) return;
+    const data = event.data;
+    if (data?.channel !== "AOI_ATLAS_FEATURE_CLICK" || data.provider !== provider) return;
+    if (typeof data.record_key !== "string" || !data.record_key) return;
+    inspectAdoption(data.record_key, String(data.name || data.record_key));
+  });
+  $(".adopt-box button").onclick = async () => {
+    if (!adoptionTarget) return;
+    const target = adoptionTarget;
+    if (!window.confirm("确认将此 GPKG AOI 纳入当前 AOI Atlas 配对客户端管理？原始几何和属性不会修改。")) return;
+    const button = $(".adopt-box button");
+    const note = $(".adopt-note");
+    button.disabled = true;
+    note.textContent = "正在将认领请求加入 LDH 队列…";
+    try {
+      const result = await new Promise((resolve, reject) => {
+        chrome.runtime.sendMessage({ type: "ADOPT_FEATURE", ...target }, response => {
+          if (chrome.runtime.lastError) reject(Error(chrome.runtime.lastError.message));
+          else if (!response?.ok) reject(Error(response?.error || "认领请求失败"));
+          else resolve(response);
+        });
+      });
+      note.textContent = result.queued
+        ? "认领请求已进入 LDH 队列，等待本地服务确认；确认前不会显示为已管理。"
+        : "认领请求未进入队列。";
+    } catch (error) {
+      note.textContent = "认领失败：" + error.message;
+      button.disabled = false;
+    }
+  };
   function mount() {
     if (host.isConnected) return;
     const parent = document.body || document.documentElement;
