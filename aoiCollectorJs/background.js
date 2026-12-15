@@ -518,11 +518,19 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
       };
     }
     if (!internal) throw Error("此操作仅允许在扩展管理页使用");
-    if (msg.type === "GET_ALL")
-      return {
-        ok: true, data: await query("readonly", s => s.getAll()),
-        migration: await query("readonly", s => s.get("migration"), "meta")
-      };
+    if (msg.type === "GET_ALL") {
+      // Local collection viewing must not depend on migration metadata or LDH.
+      // Read the records first; treat the optional migration notice as best-effort.
+      const data = await query("readonly", s => s.getAll(), "records");
+      let migration = null;
+      let migration_error = "";
+      try {
+        migration = await query("readonly", s => s.get("migration"), "meta");
+      } catch (error) {
+        migration_error = error?.message || "迁移状态暂不可用";
+      }
+      return { ok: true, data, migration, migration_error };
+    }
     if (msg.type === "DELETE_RECORD") {
       if (typeof msg.id !== "string") throw Error("缺少记录ID");
       const d = await openDB();
