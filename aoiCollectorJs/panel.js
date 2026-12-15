@@ -370,7 +370,7 @@
         !!r.warnings?.length || !!r.delivery?.error
       );
       if (r.delivery?.queued && r.delivery?.submission_id)
-        refreshOverlayUntilSaved(c.id).catch(error => console.debug("[AOI Atlas] overlay refresh after write failed", error));
+        refreshOverlayUntilSaved(r.id).catch(error => console.debug("[AOI Atlas] overlay refresh after write failed", error));
       else
         refreshOverlay();
     } catch (e) {
