@@ -233,11 +233,16 @@
       }
     }
     const truncationNotice = data.truncated
-      ? "；当前视野数据超过 3000 条，仅显示前 3000 条，请放大地图范围查看其余区域"
+      ? "；LDH 查询结果已截断，请放大地图范围查看其余区域"
+      : "";
+    const skippedNotice = (data.skippedPointLimit || data.skippedInvalid)
+      ? "；插件未绘制 " + ((data.skippedPointLimit || 0) + (data.skippedInvalid || 0)) +
+        " 条（点数上限 " + (data.skippedPointLimit || 0) +
+        " 条，无有效面几何 " + (data.skippedInvalid || 0) + " 条）"
       : "";
     sendStatus(drawn
-      ? "地图已绘制 " + drawn + " 个绿色边界片段" + truncationNotice + "。"
-      : "本地没有可显示的 AOI 边界。", drawn);
+      ? "地图已绘制 " + drawn + " 个绿色边界片段" + truncationNotice + skippedNotice + "。"
+      : "本地没有可显示的 AOI 边界" + truncationNotice + skippedNotice + "。", drawn);
     return true;
   }
   window.addEventListener("message", event => {
