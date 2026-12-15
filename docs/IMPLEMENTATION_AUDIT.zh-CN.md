@@ -107,3 +107,24 @@
 ## 验证边界
 
 本轮属于代码审计和代码修改。没有执行百度/高德真实页面采集，也没有执行 Windows 本机 GPKG 全链路验证；feature_update 仅完成代码实现和协议衔接，不能标记为真实环境 PASS。
+
+## 2026-12-15：历史 GPKG AOI 显式认领首版实现
+
+本轮代码已接通以下链路：
+
+1. 用户点击百度/高德地图上的本地 GPKG 覆盖面，覆盖层将其稳定 `record_key` 发送给插件面板。
+2. 插件通过受控的 LDH 单条 Feature 查询读取当前要素和 `feature_version`。
+3. 对未被任何客户端管理的要素，LDH 只读计算当前 Feature 内容摘要，供用户确认。
+4. 用户二次确认后，插件生成确定性 `submission_id`，写入持久 Outbox。
+5. LDH 的 `feature_adopt` 在 GPKG 事务中重新查找唯一 `record_key`、重新计算内容摘要、检查是否已有任意客户端账本记录；仅新增账本，不修改 Feature。
+6. 已由其他配对客户端管理的要素不提供认领按钮；内容变化、重复键或账本冲突均拒绝。
+
+代码位置：
+- `aoiCollectorJs/overlay-main.js`：可点击本地 AOI 覆盖层。
+- `aoiCollectorJs/panel.js`：版本核验与用户二次确认。
+- `aoiCollectorJs/background.js`：受控查询、确定性认领提交和 Outbox。
+- LDH `src/ldh/handlers/geopackage.py`：只读基线摘要与事务认领。
+- LDH `src/ldh/app.py`：能力声明 `geopackage-feature:feature_adopt`。
+- LDH `docs/specs/S-009_EXISTING_GPKG_FEATURE_ADOPTION.md`：协议。
+
+**审计结论：首版代码路径已接通，不能标记为实机通过。** 尚未在 Windows GDAL/OGR 环境运行认领事务，也未在真实百度/高德页面确认多边形点击事件。插件提示“已进入队列”只代表请求已排队；只有 LDH committed receipt 才代表认领成功。
