@@ -395,21 +395,21 @@
       error = "";
     if (raw) {
       try {
+        const segments = raw.split("_");
+        if (segments.length < 3 || segments.some(segment => !segment.trim()))
+          throw Error("高德边界坐标段缺失");
         geom = {
           type: "Polygon",
           coordinates: [
-            raw
-              .split("_")
-              .filter(Boolean)
-              .map((segment) => {
-                const values = segment.split(",");
-                if (values.length !== 2 || values.some((value) => !value.trim()))
-                  throw Error("高德边界坐标格式无效");
-                const point = values.map(Number);
-                if (point.some((value) => !Number.isFinite(value)))
-                  throw Error("高德边界坐标不是有效数值");
-                return point;
-              })
+            segments.map((segment) => {
+              const values = segment.split(",");
+              if (values.length !== 2 || values.some((value) => !value.trim()))
+                throw Error("高德边界坐标格式无效");
+              const point = values.map(Number);
+              if (point.some((value) => !Number.isFinite(value)))
+                throw Error("高德边界坐标不是有效数值");
+              return point;
+            })
           ]
         };
       } catch {
@@ -438,8 +438,8 @@
     const parts = raw.split("|");
     if (parts.length !== 3 || parts[0] !== "4")
       throw Error("尚未支持此百度边界编码");
-    const rings = parts[2].split(";").filter(Boolean);
-    if (rings.length !== 1 || !rings[0].startsWith("1-"))
+    const rings = parts[2].split(";");
+    if (rings.some(ring => !ring.trim()) || rings.length !== 1 || !rings[0].startsWith("1-"))
       throw Error("尚未验证此百度多环编码");
     const tokens = rings[0].slice(2).split(",");
     if (
