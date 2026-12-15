@@ -143,6 +143,13 @@
       t = Math.atan2(y, x) - 0.000003 * Math.cos(x * k);
     return [z * Math.cos(t), z * Math.sin(t)];
   }
+  function gcjToBd(p) {
+    const [x, y] = pair(p);
+    const k = (Math.PI * 3000) / 180;
+    const z = Math.hypot(x, y) + 0.00002 * Math.sin(y * k);
+    const t = Math.atan2(y, x) + 0.000003 * Math.cos(x * k);
+    return [z * Math.cos(t) + 0.0065, z * Math.sin(t) + 0.006];
+  }
   function toWgs(p, crs) {
     p = pair(p);
     if (crs === "BD09MC") p = mcToBd(p);
@@ -384,19 +391,30 @@
   function gaodeCandidate(p) {
     const id = p.id || p.poiid;
     let raw = (p.domain_list || []).find((x) => x.name === "aoi")?.value;
+    let sourceField = "data.poi_list.domain_list[aoi]";
+    if (!raw && p.spec?.mining_shape?.shape) {
+      raw = String(p.spec.mining_shape.shape);
+      sourceField = "data.spec.mining_shape.shape";
+    }
     let geom = null,
       error = "";
     if (raw) {
       try {
-        geom = {
-          type: "Polygon",
-          coordinates: [
-            raw
-              .split("_")
-              .filter(Boolean)
-              .map((s) => s.split(",").map(Number))
-          ]
-        };
+        const segments = raw.includes(";") ? raw.split(";") : raw.split("_");
+        if (segments.length < 3 || segments.some(segment => !segment.trim()))
+          throw Error("高德边界坐标段缺失");
+        const points = segments.map((segment) => {
+          const values = segment.split(",");
+          if (values.length !== 2 || values.some((value) => !value.trim()))
+            throw Error("高德边界坐标格式无效");
+          const point = values.map(Number);
+          if (point.some((value) => !Number.isFinite(value)))
+            throw Error("高德边界坐标不是有效数值");
+          return point;
+        });
+        const first = points[0], last = points[points.length - 1];
+        if (first[0] !== last[0] || first[1] !== last[1]) points.push([...first]);
+        geom = { type: "Polygon", coordinates: [points] };
       } catch {
         error = "未识别高德边界编码";
       }
@@ -412,7 +430,7 @@
       source_crs: "GCJ02",
       source_center: [Number(p.longitude ?? p.x), Number(p.latitude ?? p.y)],
       source_geometry: geom,
-      source_field: "data.poi_list.domain_list[aoi]",
+      source_field: sourceField,
       raw_boundary: raw || "",
       error
     };
@@ -423,15 +441,30 @@
     const parts = raw.split("|");
     if (parts.length !== 3 || parts[0] !== "4")
       throw Error("尚未支持此百度边界编码");
-    const rings = parts[2].split(";").filter(Boolean);
-    if (rings.length !== 1 || !rings[0].startsWith("1-"))
-      throw Error("尚未验证此百度多环编码");
-    const nums = rings[0].slice(2).split(",").map(Number);
-    if (nums.length % 2) throw Error("百度边界坐标不成对");
-    const points = [];
-    for (let i = 0; i < nums.length; i += 2)
-      points.push([nums[i], nums[i + 1]]);
-    return { type: "Polygon", coordinates: [points] };
+    // Native Baidu profiles may end with an empty ring segment. Ignore empty
+    // segments instead of rejecting an otherwise valid shell, and accept the
+    // multi-ring form where each non-empty segment is prefixed with its index.
+    const rings = parts[2].split(";").filter((ring) => ring.trim());
+    if (!rings.length) throw Error("百度边界为空");
+    const coordinates = rings.map((ring, index) => {
+      const separator = ring.indexOf("-");
+      if (separator <= 0 || !/^\d+$/.test(ring.slice(0, separator)))
+        throw Error("尚未验证此百度多环编码");
+      const tokens = ring.slice(separator + 1).split(",");
+      if (
+        tokens.length < 6 ||
+        tokens.length % 2 ||
+        tokens.some((value) => !value.trim() || !Number.isFinite(Number(value)))
+      )
+        throw Error("百度边界坐标缺失、无效或不成对");
+      const nums = tokens.map(Number);
+      const points = [];
+      for (let i = 0; i < nums.length; i += 2)
+        points.push([nums[i], nums[i + 1]]);
+      if (index === 0 && points.length < 3) throw Error("百度外环点数不足");
+      return points;
+    });
+    return { type: "Polygon", coordinates };
   }
   function baiduCandidate(p) {
     const raw = p.profile_geo || p.ext?.detail_info?.guoke_geo?.geo || "";
@@ -497,14 +530,29 @@
     let d = typeof data === "string" ? JSON.parse(data) : data;
     let u = new URL(url, "https://example.invalid");
     if (provider === "gaode") {
-      if (/poiInfo/i.test(u.pathname) && Array.isArray(d.data?.poi_list))
-        return {
-          mode: "search",
-          candidates: (d.data?.poi_list || [])
-            .filter((p) => p.id && p.name)
+      if (/poiInfo/i.test(u.pathname)) {
+        // AMap has returned both list envelopes and a single-POI envelope
+        // from this endpoint. Accept the captured native response shape too:
+        // { poi: { id, name, domain_list: [...] } }.
+        const list = Array.isArray(d.data?.poi_list)
+          ? d.data.poi_list
+          : Array.isArray(d.poi_list)
+            ? d.poi_list
+            : null;
+        if (list) {
+          const candidates = list
+            .filter((p) => p && p.id && p.name)
             .slice(0, 20)
-            .map(gaodeCandidate)
-        };
+            .map(gaodeCandidate);
+          return candidates.length
+            ? { mode: "search", candidates }
+            : null;
+        }
+        const poi = d.poi || d.data?.poi ||
+          (d.data?.base ? { ...d.data.base, spec: d.data.spec } : null);
+        if (poi && poi.id && poi.name)
+          return { mode: "detail", candidates: [gaodeCandidate(poi)] };
+      }
       if (
         (u.pathname.includes("/detail/get/detail") ||
           /getPoiDetail|getDeepInfoPoi/.test(u.pathname)) &&
@@ -651,6 +699,23 @@
         : r.geometry.coordinates
     ).reduce((n, p) => n + p.reduce((m, x) => m + x.length, 0), 0);
   }
+  function ldhConnectionState(token, settings) {
+    const value = settings || {};
+    const datasets = Array.isArray(value.datasets) ? value.datasets : [];
+    if (!token) return { connected: false, reason: "missing_token" };
+    if (!datasets.length) return { connected: false, reason: "missing_datasets" };
+    if (!value.dataset_key || !datasets.some(d => d.dataset_key === value.dataset_key))
+      return { connected: false, reason: "missing_dataset_selection" };
+    return { connected: true, reason: "ok" };
+  }
+  function clearStaleEmptyNotice(notice, currentRecords) {
+    if (!notice || !Array.isArray(currentRecords) || !currentRecords.length) return false;
+    if (!String(notice.textContent || "").startsWith("当前扩展的本地采集记录为 0 条")) return false;
+    notice.hidden = true;
+    notice.textContent = "";
+    notice.className = "";
+    return true;
+  }
   return {
     PROVIDERS,
     MC_BANDS,
@@ -659,6 +724,7 @@
     mcToBd,
     wgsToGcj,
     gcjToWgs,
+    gcjToBd,
     bdToGcj,
     toWgs,
     normalize,
@@ -669,6 +735,8 @@
     legacy,
     feature,
     countPoints,
-    inside
+    inside,
+    ldhConnectionState,
+    clearStaleEmptyNotice
   };
 });

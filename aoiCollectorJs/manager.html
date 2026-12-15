@@ -7,6 +7,9 @@
     <link rel="icon" type="image/svg+xml" href="images/aoi-logo.svg" />
     <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
     <link rel="stylesheet" href="manager.css" />
+    <style>
+      .ldh-panel{margin:24px 0;padding:22px 26px;border:1px solid #ded7cb;border-radius:14px;background:#fcfbf8}.ldh-heading{display:flex;justify-content:space-between;gap:20px;align-items:start}.ldh-heading h2{margin:4px 0;font-size:22px}.ldh-heading p:not(.eyebrow){margin:6px 0;color:#716b63}.ldh-heading>span{padding:6px 10px;border-radius:20px;background:#eee8de;font-size:12px;white-space:nowrap}.ldh-controls{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin-top:16px}.ldh-controls label{display:flex;flex-direction:column;gap:6px;font-size:12px;color:#716b63}.ldh-controls input:not([type=checkbox]),.ldh-controls select{min-width:210px;padding:9px;border:1px solid #ded7cb;border-radius:7px;background:#fff;font:inherit}.ldh-auto{flex-direction:row!important;align-items:center;padding:9px}.ldh-summary{display:flex;gap:24px;margin-top:16px;font-size:13px}.ldh-panel #ldhNotice{margin:12px 0 0;color:#716b63;font-size:12px}
+    </style>
   </head>
   <body>
     <header>
@@ -122,6 +125,24 @@
           </div>
         </div>
       </section>
+      <section class="ldh-panel" id="ldhPanel">
+        <div class="ldh-heading">
+          <div><p class="eyebrow">LOCAL DATA HUB</p><h2>连接本机 GPKG</h2>
+            <p>双向连接：地图覆盖层从 GPKG 读取已有 AOI；采集结果可通过 LDH 写入 GPKG。只有收到最终写入回执才算完成。</p></div>
+          <span id="ldhConnectionState">未连接</span>
+        </div>
+        <div class="ldh-controls">
+          <label>LDH 一次性配对码<input id="ldhPairingCode" type="password" autocomplete="off" placeholder="从 LDH 管理页面生成并粘贴"></label>
+          <button id="ldhPair" class="primary">连接 LDH</button>
+          <label>写入目标（首期建议只配置一个）<select id="ldhDataset" disabled><option value="">先连接 LDH</option></select></label>
+          <label class="ldh-auto"><input id="ldhAutoSend" type="checkbox" disabled> 新采集 AOI 自动写入</label>
+          <button id="ldhSync" disabled>立即同步</button><button id="ldhImportExisting" disabled>导入已有 AOI</button>
+          <button id="ldhRetry" disabled>重试可恢复项</button>
+          <button id="ldhUnpair" disabled>断开连接</button>
+        </div>
+        <div class="ldh-summary"><span id="ldhQueueCount">待处理 0</span><span id="ldhDoneCount">已写入 0</span><span id="ldhAttentionCount">需处理 0</span></div>
+        <p id="ldhNotice" role="status">连接后选择 LDH 中已配置的数据集。腾讯地点和 Point 不会发送。</p>
+      </section>
       <section class="export-bar">
         <div>
           <b>让采集结果，继续发挥作用。</b
@@ -140,7 +161,7 @@
         </div>
       </section>
       <footer>
-        <span>AOI ATLAS · 2.1.2</span
+        <span>AOI ATLAS · 2.3.0</span
         ><span>源坐标与质量标记随记录保留 · 无边界时不生成替代面</span>
       </footer>
     </main>

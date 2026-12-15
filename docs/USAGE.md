@@ -15,7 +15,7 @@
 ## 安装扩展
 
 1. 进入 [Releases](https://github.com/cloudcollection/aoi-atlas/releases/latest)，展开 **Assets**。
-2. 下载以 `-extension.zip` 结尾的附件并解压。当前 v2.1.2 的文件名是 `aoiCollector-multimap-2.1.2-extension.zip`。
+2. 下载以 `-extension.zip` 结尾的附件并解压。开发分支当前版本为 2.3.0；正式发布包文件名以 Releases 页面为准，也可直接使用仓库内 `aoiCollectorJs` 目录加载。
 3. 在 Chrome 地址栏输入 `chrome://extensions/`，或在 Edge 输入 `edge://extensions/`。
 4. 打开 **开发者模式** → **加载已解压的扩展**，选择包含 `manifest.json` 的 **aoiCollectorJs** 文件夹。
 5. 在浏览器的扩展菜单中找到工具；可将它固定到工具栏。
@@ -48,7 +48,7 @@
 
 ## 安装和使用本地 Web
 
-1. 在 [Releases](https://github.com/cloudcollection/aoi-atlas/releases/latest) 下载以 `-source.zip` 结尾的附件。当前 v2.1.2 为 `aoiCollector-multimap-2.1.2-source.zip`。
+1. 在 [Releases](https://github.com/cloudcollection/aoi-atlas/releases/latest) 下载以 `-source.zip` 结尾的附件，或使用当前仓库源码。开发分支最新版本为 2.3.0。
 2. 解压至 Windows 数据盘，例如 `D:\AOI-Atlas`，找到含 `app.py`、`requirements.txt` 和 `start.ps1` 的目录。
 3. 安装 Python 3.10+ 和 Edge / Chrome，确保 `python --version` 能显示正确版本。
 4. 在该目录打开 PowerShell，运行：

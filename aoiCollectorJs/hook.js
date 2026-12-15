@@ -9,16 +9,15 @@
     lastSearch = 0,
     latest = null;
   const meta = new WeakMap(),
-    bound = new WeakSet();
+    bound = new WeakSet(),
+    diagnosedPaths = new Set();
   const relevant = (u) => {
     try {
       const x = new URL(typeof u === "string" ? u : u.url, location.href);
       if (provider === "gaode")
         return (
           /(^|\.)(gaode|amap)\.com$/.test(x.hostname) &&
-          (/poiInfo/i.test(x.pathname) ||
-            x.pathname.includes("/detail/get/detail") ||
-            /getPoiDetail|getDeepInfoPoi/.test(x.pathname))
+          (/poi|search|detail/i.test(x.pathname))
         );
       if (provider === "baidu")
         return (
@@ -48,14 +47,32 @@
       }
       if (typeof text !== "string" || text.length > 8000000) return;
       const result = C.parseResponse(provider, url, text);
-      if (!result) return;
-      if (result.mode === "search") {
-        if (seq < lastSearch) return;
-        lastSearch = seq;
+      if (!result) {
+        if (provider === "gaode") {
+          const path = new URL(url, location.href).pathname;
+          if (!diagnosedPaths.has(path)) {
+            diagnosedPaths.add(path);
+            window.postMessage({
+              channel: "AOI_COLLECTOR_V2", provider, status: "diagnostic",
+              message: "已捕获高德接口 " + path + "，但当前解析规则无法识别返回结构。请继续点击具体地点，或将此接口信息反馈以补充适配。"
+            }, location.origin);
+          }
+        }
+        return;
       }
+      // Ignore late responses from an older search, including detail requests.
+      // Otherwise a previous POI detail can be merged into the newly displayed results.
+      if (seq < lastSearch) return;
+      if (result.mode === "search") lastSearch = seq;
       latest = { channel: "AOI_COLLECTOR_V2", provider, ...result };
       window.postMessage(latest, location.origin);
     } catch (e) {
+      if (provider === "gaode") {
+        window.postMessage({
+          channel: "AOI_COLLECTOR_V2", provider, status: "diagnostic",
+          message: "已捕获高德接口响应，但解析过程出错：" + String(e.message || e)
+        }, location.origin);
+      }
       console.debug("[AOI] 响应无法解析", e.message);
     }
   }
