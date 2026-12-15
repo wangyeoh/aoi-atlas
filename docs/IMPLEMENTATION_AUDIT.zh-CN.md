@@ -49,16 +49,14 @@
 - 对应提交：`3a02a14`。
 
 ### 10. Outbox 同一 AOI 更新版本处理
-- 原逻辑只要同一 submission_id 的 payload 发生变化就进入 attention；即使原记录仍在本地 queued 队列、从未发送，也会错误要求人工处理。
-- 原先先用 readonly transaction 读取、再单独 readwrite 写入，多个页面同时保存同一 AOI 时存在读改写竞态。
-- 现在在同一个 IndexedDB readwrite transaction 内完成读取和更新，避免并发保存互相覆盖。
-- 如果记录仍是 queued、无 task_id 且 attempts=0，确认尚未发送，可以安全替换队列中的 payload。
-- 提交前先在事务内把队列状态标记为 sending；同一扩展后台的同步过程串行执行，保存操作能识别“请求可能已发出”的窗口。
-- 发送成功/失败和任务轮询结果均重新读取最新 Outbox 记录再更新，避免用过期对象覆盖期间写入的 pending_revision。
-- 超过 60 秒仍停留在 sending 的记录可重新领取，并使用相同 submission_id 幂等重发，避免浏览器后台中断后永久卡住。
-- 如果原提交可能已经发送/写入，仍保留原提交并将新版本存入 pending_revision，进入 attention；不伪装成 GPKG 已更新。
-- 如果用户将本地几何改回已提交版本，则清除过时 pending_revision。
-- 这仍不提供 GPKG 更新能力；真正更新需后续定义并实现明确的 feature_update 协议和回执语义。
+- Outbox 以每次逻辑提交的 submission_id 分别留档；submission_id 由数据集、record_key 和 payload 摘要生成，网络重试复用同一 ID。
+- 同一 AOI 已有提交正在发送时，新版本先进入 pending_revision；当前版本收到 committed 回执后，再从本地最新 AOI 生成下一次提交。
+- 已有 committed 回执时，后续边界/属性变化生成新的 feature_update 请求，并携带上次回执中的 `result.handler_metadata.feature_content_hash` 作为乐观并发版本。
+- 如果新内容与最新已提交内容完全相同，不创建多余更新任务。
+- 旧版回执若缺少可信 feature_content_hash，插件拒绝自动更新，避免覆盖无法确认的 GPKG 状态。
+- 同步发送前原子领取队列项并标记 sending；同一扩展后台同步任务串行执行，发送结果和任务状态基于最新 IndexedDB 记录合并写回。
+- 浏览器后台中断后，超过 60 秒仍停留在 sending 的记录可使用原 submission_id 幂等重发。
+- 该逻辑已接入 LDH feature_update 协议；尚未在浏览器和 Windows/GDAL 实机验证。
 
 ## 当前实现判断
 
@@ -70,7 +68,7 @@
 | 高德 AOI 边界解析 | 结构依赖明确 | 依赖 `domain_list[name=aoi].value`；字段和编码必须以真实页面响应为准 |
 | 插件→LDH→GPKG | 已有代码 | 持久 Outbox、任务轮询、最终 receipt 核验 |
 | LDH→插件→地图覆盖 | 已有代码 | bbox 分页读取 GPKG，插件转换坐标并绘制 |
-| 含孔洞 AOI 显示 | 暂不完整 | 当前保守跳过含孔洞的 Polygon 部分并提示 |
+| 含孔洞 AOI 显示 | 已实现代码 | 按百度/高德嵌套路径传递内环，待实页确认 |
 | 百度/高德真实网页全链路 | 未确认 | 本轮没有进行真实网页操作，不宣称通过 |
 
 ### 8. 地图实例重建后的视野监听生命周期
@@ -102,8 +100,8 @@
 2. 在 Windows/GDAL 环境确认分页游标与外部程序并发修改 GPKG 时的表现；常规过滤后 offset 语义已由 GDAL 文档确认。
 3. 在真实百度/高德页面目视确认含孔洞 Polygon 的渲染和孔洞透明效果；代码已按官方嵌套路径接口实现。
 4. 继续审查百度、高德采集解析与实际网络响应的对应关系，未验证的数据格式不猜测。
-5. 后续定义 GPKG feature_update 的业务语义、幂等键和回执规则，解决已提交 AOI 的正式更新问题。
+5. 在真实 Windows/GDAL 环境确认 feature_update 的版本冲突、事务回滚、回执摘要和重试行为；LDH 与插件代码已完成首版衔接。
 
 ## 验证边界
 
-本轮属于代码审计和代码修改。没有执行百度/高德真实页面采集，也没有执行 Windows 本机 GPKG 全链路验证。上述能力不得标记为真实环境 PASS。
+本轮属于代码审计和代码修改。没有执行百度/高德真实页面采集，也没有执行 Windows 本机 GPKG 全链路验证；feature_update 仅完成代码实现和协议衔接，不能标记为真实环境 PASS。
