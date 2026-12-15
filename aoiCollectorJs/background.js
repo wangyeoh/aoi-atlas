@@ -421,6 +421,34 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
       syncOutbox().catch(console.error);
       return { ok: true, queued: true, submission_id: submissionId };
     }
+    if (msg.type === "GET_LOCAL_OVERLAY_DATA" && ["gaode", "baidu"].includes(provider)) {
+      const bbox = Array.isArray(msg.bbox) ? msg.bbox.map(Number) : [];
+      if (bbox.length !== 4 || !bbox.every(Number.isFinite) ||
+          bbox[0] < -180 || bbox[2] > 180 || bbox[1] < -90 || bbox[3] > 90 ||
+          bbox[0] >= bbox[2] || bbox[1] >= bbox[3]) throw Error("地图视野范围无效");
+      const local = await query("readonly", s => s.getAll()) || [];
+      const records = [];
+      for (const record of local) {
+        if (record.kind !== "aoi" || !["Polygon", "MultiPolygon"].includes(record.geometry?.type)) continue;
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, pointCount = 0;
+        const visit = value => {
+          if (!Array.isArray(value)) return;
+          if (value.length >= 2 && Number.isFinite(value[0]) && Number.isFinite(value[1])) {
+            minX = Math.min(minX, value[0]); maxX = Math.max(maxX, value[0]);
+            minY = Math.min(minY, value[1]); maxY = Math.max(maxY, value[1]);
+            pointCount++;
+            return;
+          }
+          for (const child of value) visit(child);
+        };
+        visit(record.geometry.coordinates);
+        if (!pointCount || pointCount > 20000) continue;
+        if (maxX < bbox[0] || minX > bbox[2] || maxY < bbox[1] || minY > bbox[3]) continue;
+        records.push({ id: record.id, name: record.name, geometry: record.geometry });
+        if (records.length >= 3000) break;
+      }
+      return { ok: true, records };
+    }
     if (msg.type === "GET_OVERLAY_DATA" && ["gaode", "baidu"].includes(provider)) {
       const bbox = Array.isArray(msg.bbox) ? msg.bbox.map(Number) : [];
       if (bbox.length !== 4 || !bbox.every(Number.isFinite) ||
