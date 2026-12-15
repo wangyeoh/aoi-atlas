@@ -19,7 +19,7 @@
 
 1. 启用插件 ID：`com.cloudcollection.aoi-atlas`。必须与扩展声明及发送请求中的 plugin_id 完全一致。
 2. 建立一个 GPKG 目标，指向已经存在且可用的 GeoPackage 文件。
-3. 建立写入配置：Handler ID 为 `geopackage-feature`（版本 `1`），启用 `feature_create` 和 `feature_update`。更新仅允许修改当前配对客户端通过 LDH 账本创建的记录，并要求携带最新回执版本摘要。不要把界面显示名称“GeoPackage 要素写入”误当作 Handler ID。
+3. 建立写入配置：Handler ID 为 `geopackage-feature`（版本 `1`），写入配置沿用 `feature_create` 默认值；Handler 能力声明同时支持 `feature_create` 与 `feature_update`，实际操作由每条 payload 的 `operation` 字段决定。更新仅允许修改当前配对客户端通过 LDH 账本创建的记录，并要求携带最新回执版本摘要。不要把界面显示名称“GeoPackage 要素写入”误当作 Handler ID。
 4. 配置目标图层为 Polygon 或 MultiPolygon，坐标系为 EPSG:4326。
 5. 配置唯一键：属性字段 `record_key`，目标字段 `record_key`，目标字段类型为文本。
 6. 目标图层必须有以下属性字段，并在 LDH 的 field_mapping 中按同名映射（`record_key` 是唯一键，不作为普通字段映射）：
