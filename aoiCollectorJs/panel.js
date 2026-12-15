@@ -171,7 +171,9 @@
       });
       const version = result.feature_version;
       if (version.managed === true) {
-        note.textContent = name + " 已纳入 LDH 管理，可通过正常采集流程更新。";
+        note.textContent = version.owned_by_current_client === false
+          ? name + " 已由其他配对客户端纳入管理，当前客户端不能认领或覆盖。"
+          : name + " 已纳入当前 LDH 管理，可通过正常采集流程更新。";
         button.style.display = "none";
         return;
       }
