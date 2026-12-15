@@ -168,12 +168,28 @@ async function enqueueRecord(record, force = false) {
     if (JSON.stringify(completed.payload?.data) === JSON.stringify(latestCandidate.payload.data)) {
       return { queued: true, existing: true, unchanged: true, submission_id: completed.submission_id };
     }
-    const expectedHash = completed.receipt?.result?.handler_metadata?.feature_content_hash;
+    let expectedHash = completed.receipt?.result?.handler_metadata?.feature_content_hash;
     if (!expectedHash) {
-      return {
-        queued: false,
-        error: "该 AOI 的历史回执没有版本摘要。为避免覆盖外部修改，暂不能自动更新；需要先从 LDH 重新读取可信版本。"
-      };
+      try {
+        const lookup = await ldhFetch(
+          "/api/v1/datasets/" + encodeURIComponent(datasetKey) +
+          "/features?record_key=" + encodeURIComponent(record.id),
+          {}, token
+        );
+        if (lookup.feature_version?.managed !== true ||
+            !/^[0-9a-f]{64}$/i.test(lookup.feature_version?.feature_content_hash || "")) {
+          return {
+            queued: false,
+            error: "该 AOI 不属于当前 LDH 配对客户端管理，或没有可核验的历史账本；为避免覆盖现有 GPKG 数据，暂不能自动更新。"
+          };
+        }
+        expectedHash = lookup.feature_version.feature_content_hash;
+      } catch (error) {
+        return {
+          queued: false,
+          error: "无法从 LDH 核验该 AOI 的当前版本：" + (error.message || "读取失败")
+        };
+      }
     }
     envelope = await makeSubmission(record, datasetKey, "feature_update", expectedHash);
   } else {
