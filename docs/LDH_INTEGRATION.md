@@ -8,7 +8,7 @@
 - 使用 LDH v1 插件协议，目标是 LDH 已配置的数据集和 GPKG 图层。
 - 配对令牌只存放在扩展后台可访问的 `chrome.storage.local`，不进入页面脚本、GeoJSON、CSV 或备份文件。
 - 先写入扩展 IndexedDB 持久 outbox，再发送给 LDH；浏览器重启后仍可恢复待处理项。
-- 同一条来源记录在同一数据集中使用稳定 submission ID；网络超时重试时保持相同请求内容，避免重复写入。
+- 每次逻辑提交使用由 record_key 与 payload 摘要生成的稳定 submission ID；网络超时重试时保持相同请求内容。AOI 已写入后发生变化时，使用 `feature_update` 和最新回执版本摘要生成新的 submission ID。
 - 只有 LDH task 为 `committed` 且成功读取最终 receipt 后，才计入“已写入”。
 - 腾讯地点、Point 几何不进入首期 GPKG 写入流程。
 - 单条请求遵循 LDH 当前 2 MiB 上限；超限记录仍保留在 AOI Atlas 本地，不会被标成已发送。
@@ -19,7 +19,7 @@
 
 1. 启用插件 ID：`com.cloudcollection.aoi-atlas`。必须与扩展声明及发送请求中的 plugin_id 完全一致。
 2. 建立一个 GPKG 目标，指向已经存在且可用的 GeoPackage 文件。
-3. 建立写入配置：Handler ID 为 `geopackage-feature`（版本 `1`），操作为 `feature_create`。不要把界面显示名称“GeoPackage 要素写入”误当作 Handler ID。
+3. 建立写入配置：Handler ID 为 `geopackage-feature`（版本 `1`），启用 `feature_create` 和 `feature_update`。更新仅允许修改当前配对客户端通过 LDH 账本创建的记录，并要求携带最新回执版本摘要。不要把界面显示名称“GeoPackage 要素写入”误当作 Handler ID。
 4. 配置目标图层为 Polygon 或 MultiPolygon，坐标系为 EPSG:4326。
 5. 配置唯一键：属性字段 `record_key`，目标字段 `record_key`，目标字段类型为文本。
 6. 目标图层必须有以下属性字段，并在 LDH 的 field_mapping 中按同名映射（`record_key` 是唯一键，不作为普通字段映射）：
@@ -83,10 +83,18 @@ LDH 默认地址为 `http://127.0.0.1:8765`。本版本按 LDH 默认端口连�
 - 导入后仍按普通 outbox 生命周期发送；HTTP 202 不代表写入成功，最终以 committed 状态和 receipt 为准。
 - 导入操作不会删除或修改 AOI Atlas 本地原始记录。
  
+## AOI 更新规则
+
+- 首次提交使用 `feature_create`。
+- 同一 AOI 后续变化使用新的 submission ID 和 `feature_update`，payload 必须携带最近一次 committed 回执 `result.handler_metadata.feature_content_hash`。
+- 更新后 LDH 在 GPKG 同一原生事务内更新要素并追加版本账本，回执返回新的 `feature_content_hash` 和 `revision`。
+- 版本摘要不匹配、记录不属于当前配对客户端、GPKG 要素被外部修改或记录没有可信 LDH 账本时，拒绝覆盖并要求重新核对。
+- 旧版回执缺少版本摘要时，扩展不会猜测版本，也不会直接覆盖；该记录暂不能自动更新。
+
 ## 当前边界与后续工作
 
 - 本版本自动发送的是开启功能后新采集并保存的 AOI；不会擅自批量发送历史记录。
-- 目前界面显示汇总数量，不提供逐条 outbox 管理、历史 AOI 批量补发或单条人工重试入口。LDH 当前仅支持 `feature_create`：同一 `record_key` 的 AOI 内容若发生变化，插件会将新版本留在本地并标记“需处理”，不会擅自覆盖或重复插入目标要素。
+- 目前界面显示汇总数量，不提供逐条 outbox 管理、历史 AOI 批量补发或单条人工重试入口。LDH 支持 `feature_create` 和带版本校验的 `feature_update`：只更新当前客户端拥有且账本摘要匹配的记录；外部修改、旧版本冲突或无可信账本时拒绝覆盖。
 - 当前 LDH 地址使用默认端口 8765；自定义端口支持待补。
 - 2 MiB 以上的大 AOI 需要未来明确的分块协议；当前不会擅自拆分几何。
 - 这次是代码接入，不代表已经完成真实浏览器到 GPKG 的端到端验证。
