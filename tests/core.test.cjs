@@ -68,7 +68,8 @@ test("Baidu adapter takes profile_geo, not aoi place name or building geometry",
     C.normalize(out.candidates[0]).geometry.coordinates[0].length,
     855
   );
-  assert.throws(() => C.parseBaiduProfile("4|a|1-1,2,3,4;2-3,4,5,6;"), /多环/);
+  const multi = C.parseBaiduProfile("4|a|1-1,2,3,4,5,6;2-7,8,9,10,11,12;");
+  assert.equal(multi.coordinates.length, 2);
 });
 test("Baidu detail selects its UID and verification cannot be saved as a boundary", () => {
   const out = C.parseResponse(
@@ -349,4 +350,37 @@ test("stale empty-collection notice clears once local records are loaded", () =>
   const unrelated = { hidden: false, textContent: "已恢复 1 条记录。", className: "success" };
   assert.equal(C.clearStaleEmptyNotice(unrelated, [{ id: "gaode:1" }]), false);
   assert.equal(unrelated.textContent, "已恢复 1 条记录。");
+});
+
+test("real Amap getPoiInfo detail response yields its native 159-point boundary", () => {
+  const f = require("./fixtures/amap_getPoiInfo_real.json");
+  const parsed = C.parseResponse(
+    "gaode",
+    "https://www.amap.com/ssr/api/getPoiInfo?id=B001B0IZT0",
+    f
+  );
+  assert.equal(parsed.mode, "detail");
+  const record = C.normalize(parsed.candidates[0]);
+  assert.equal(record.id, "gaode:B001B0IZT0");
+  assert.equal(record.name, "解放公园");
+  assert.equal(record.geometry.type, "Polygon");
+  assert.equal(C.countPoints(record), 159);
+  assert.equal(record.source_field, "data.spec.mining_shape.shape");
+  const ring = record.geometry.coordinates[0];
+  assert.deepEqual(ring[0], ring[ring.length - 1]);
+});
+
+test("real Baidu profile with empty trailing ring yields its native boundary", () => {
+  const f = require("./fixtures/baidu_profile_real.json");
+  const url = "https://map.baidu.com/?qt=s&wd=" + encodeURIComponent("湖北省博物馆");
+  const parsed = C.parseResponse("baidu", url, f);
+  assert.equal(parsed.mode, "search");
+  assert.equal(parsed.candidates.length, 1);
+  const record = C.normalize(parsed.candidates[0]);
+  assert.equal(record.id, "baidu:6d6c8b1c98b09a1d4c6d464d");
+  assert.equal(record.name, "湖北省博物馆");
+  assert.equal(record.geometry.type, "Polygon");
+  assert.equal(C.countPoints(record), 81);
+  assert.equal(record.source_field, "content.profile_geo");
+  assert.deepEqual(record.geometry.coordinates[0][0], record.geometry.coordinates[0][record.geometry.coordinates[0].length - 1]);
 });

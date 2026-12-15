@@ -391,27 +391,30 @@
   function gaodeCandidate(p) {
     const id = p.id || p.poiid;
     let raw = (p.domain_list || []).find((x) => x.name === "aoi")?.value;
+    let sourceField = "data.poi_list.domain_list[aoi]";
+    if (!raw && p.spec?.mining_shape?.shape) {
+      raw = String(p.spec.mining_shape.shape);
+      sourceField = "data.spec.mining_shape.shape";
+    }
     let geom = null,
       error = "";
     if (raw) {
       try {
-        const segments = raw.split("_");
+        const segments = raw.includes(";") ? raw.split(";") : raw.split("_");
         if (segments.length < 3 || segments.some(segment => !segment.trim()))
           throw Error("高德边界坐标段缺失");
-        geom = {
-          type: "Polygon",
-          coordinates: [
-            segments.map((segment) => {
-              const values = segment.split(",");
-              if (values.length !== 2 || values.some((value) => !value.trim()))
-                throw Error("高德边界坐标格式无效");
-              const point = values.map(Number);
-              if (point.some((value) => !Number.isFinite(value)))
-                throw Error("高德边界坐标不是有效数值");
-              return point;
-            })
-          ]
-        };
+        const points = segments.map((segment) => {
+          const values = segment.split(",");
+          if (values.length !== 2 || values.some((value) => !value.trim()))
+            throw Error("高德边界坐标格式无效");
+          const point = values.map(Number);
+          if (point.some((value) => !Number.isFinite(value)))
+            throw Error("高德边界坐标不是有效数值");
+          return point;
+        });
+        const first = points[0], last = points[points.length - 1];
+        if (first[0] !== last[0] || first[1] !== last[1]) points.push([...first]);
+        geom = { type: "Polygon", coordinates: [points] };
       } catch {
         error = "未识别高德边界编码";
       }
@@ -427,7 +430,7 @@
       source_crs: "GCJ02",
       source_center: [Number(p.longitude ?? p.x), Number(p.latitude ?? p.y)],
       source_geometry: geom,
-      source_field: "data.poi_list.domain_list[aoi]",
+      source_field: sourceField,
       raw_boundary: raw || "",
       error
     };
@@ -438,21 +441,30 @@
     const parts = raw.split("|");
     if (parts.length !== 3 || parts[0] !== "4")
       throw Error("尚未支持此百度边界编码");
-    const rings = parts[2].split(";");
-    if (rings.some(ring => !ring.trim()) || rings.length !== 1 || !rings[0].startsWith("1-"))
-      throw Error("尚未验证此百度多环编码");
-    const tokens = rings[0].slice(2).split(",");
-    if (
-      tokens.length < 6 ||
-      tokens.length % 2 ||
-      tokens.some((value) => !value.trim() || !Number.isFinite(Number(value)))
-    )
-      throw Error("百度边界坐标缺失、无效或不成对");
-    const nums = tokens.map(Number);
-    const points = [];
-    for (let i = 0; i < nums.length; i += 2)
-      points.push([nums[i], nums[i + 1]]);
-    return { type: "Polygon", coordinates: [points] };
+    // Native Baidu profiles may end with an empty ring segment. Ignore empty
+    // segments instead of rejecting an otherwise valid shell, and accept the
+    // multi-ring form where each non-empty segment is prefixed with its index.
+    const rings = parts[2].split(";").filter((ring) => ring.trim());
+    if (!rings.length) throw Error("百度边界为空");
+    const coordinates = rings.map((ring, index) => {
+      const separator = ring.indexOf("-");
+      if (separator <= 0 || !/^\d+$/.test(ring.slice(0, separator)))
+        throw Error("尚未验证此百度多环编码");
+      const tokens = ring.slice(separator + 1).split(",");
+      if (
+        tokens.length < 6 ||
+        tokens.length % 2 ||
+        tokens.some((value) => !value.trim() || !Number.isFinite(Number(value)))
+      )
+        throw Error("百度边界坐标缺失、无效或不成对");
+      const nums = tokens.map(Number);
+      const points = [];
+      for (let i = 0; i < nums.length; i += 2)
+        points.push([nums[i], nums[i + 1]]);
+      if (index === 0 && points.length < 3) throw Error("百度外环点数不足");
+      return points;
+    });
+    return { type: "Polygon", coordinates };
   }
   function baiduCandidate(p) {
     const raw = p.profile_geo || p.ext?.detail_info?.guoke_geo?.geo || "";
@@ -536,7 +548,8 @@
             ? { mode: "search", candidates }
             : null;
         }
-        const poi = d.poi || d.data?.poi;
+        const poi = d.poi || d.data?.poi ||
+          (d.data?.base ? { ...d.data.base, spec: d.data.spec } : null);
         if (poi && poi.id && poi.name)
           return { mode: "detail", candidates: [gaodeCandidate(poi)] };
       }
