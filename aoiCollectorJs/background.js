@@ -340,9 +340,18 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
       await chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
       await chrome.storage.local.set({ ldh_access_token: paired.access_token, ldh_client_id: paired.client_id });
       const config = await ldhFetch("/api/v1/plugin-config", {}, paired.access_token);
-      await metaPut("ldh_settings", { auto_send: false, dataset_key: config.plugins?.[0]?.datasets?.[0]?.dataset_key || "", datasets: config.plugins?.[0]?.datasets || [] });
+      const pluginConfig = (Array.isArray(config.plugins) ? config.plugins : [])
+        .find(item => item?.plugin_id === "com.cloudcollection.aoi-atlas");
+      if (!pluginConfig || !Array.isArray(pluginConfig.datasets))
+        throw Error("LDH 未返回 AOI Atlas 对应的数据集授权，请检查插件登记和配对配置");
+      const datasets = pluginConfig.datasets;
+      await metaPut("ldh_settings", {
+        auto_send: false,
+        dataset_key: datasets[0]?.dataset_key || "",
+        datasets
+      });
       chrome.alarms.create("ldh-sync", { periodInMinutes: 1 });
-      return { ok: true, client_id: paired.client_id, datasets: config.plugins?.[0]?.datasets || [] };
+      return { ok: true, client_id: paired.client_id, datasets };
     }
     if (msg.type === "LDH_GET_STATUS") {
       const token = await getToken();
