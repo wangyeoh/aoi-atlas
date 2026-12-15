@@ -49,7 +49,7 @@
 - 对应提交：`3a02a14`。
 
 ### 10. Outbox 同一 AOI 更新版本处理
-- 旧版 committed 回执缺少摘要时，插件通过 LDH 精确 record_key 查询当前 GPKG 版本；LDH 仅为当前客户端账本管理的记录安全补齐旧摘要，不自动认领无账本的 GPKG 要素。
+- 旧版 committed 回执缺少摘要时，插件通过 LDH 精确 record_key 查询当前 GPKG 版本；LDH 仅为当前客户端账本管理的记录补齐旧摘要。首次补齐会暂停本次更新并要求用户核对，避免把升级前未知的外部修改当作可直接覆盖的基线；无账本记录不会被自动认领。
 - Outbox 以每次逻辑提交的 submission_id 分别留档；submission_id 由数据集、record_key 和 payload 摘要生成，网络重试复用同一 ID。
 - 同一 AOI 已有提交正在发送时，新版本先进入 pending_revision；当前版本收到 committed 回执后，再从本地最新 AOI 生成下一次提交。
 - 已有 committed 回执时，后续边界/属性变化生成新的 feature_update 请求，并携带上次回执中的 `result.handler_metadata.feature_content_hash` 作为乐观并发版本。
