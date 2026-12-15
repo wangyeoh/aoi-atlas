@@ -83,6 +83,13 @@ LDH 默认地址为 `http://127.0.0.1:8765`。本版本按 LDH 默认端口连�
 - 导入后仍按普通 outbox 生命周期发送；HTTP 202 不代表写入成功，最终以 committed 状态和 receipt 为准。
 - 导入操作不会删除或修改 AOI Atlas 本地原始记录。
  
+## 历史 AOI 版本兼容
+
+当旧版 committed 回执没有 `handler_metadata.feature_content_hash` 时，扩展会通过现有受控读取接口精确查询：
+`GET /api/v1/datasets/{dataset_key}/features?record_key={record_key}`。
+
+LDH 只会为当前配对客户端通过自身账本管理的记录返回可信版本。若旧账本缺少历史内容摘要，LDH 会在核对客户端归属、要素 FID 和当前 GPKG 实际内容后，补齐最新账本版本摘要；该过程不改变 AOI 几何或属性。若记录没有 LDH 账本、归属不匹配或内容与已有账本不一致，扩展停止更新，不会把普通 GPKG 要素自动认领为插件数据。
+
 ## AOI 更新规则
 
 - 首次提交使用 `feature_create`。
