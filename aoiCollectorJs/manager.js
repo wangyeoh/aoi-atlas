@@ -478,28 +478,33 @@ $("restore").onchange = async (e) => {
     if (f.size > 20000000) throw Error("备份文件超过20MB");
     const data = JSON.parse((await f.text()).replace(/^\uFEFF/, "")),
       rows = data.records;
-    if (!Array.isArray(rows) || rows.length > 500)
-      throw Error("请选择完整备份，每次最多恢复500条");
+    if (!Array.isArray(rows) || rows.length > 100000)
+      throw Error("备份记录数量无效或超过安全上限");
     rows.forEach(C.normalize);
     if (!confirm("恢复 " + rows.length + " 条记录？同一来源和ID的记录会更新。"))
       return;
-    if (extension) await message({ type: "RESTORE", records: rows });
-    else {
-      let n = 0;
-      for (const r of rows) {
-        try {
-          await api("/api/report", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(r)
-          });
-          n++;
-        } catch (e) {
-          throw Error("已恢复 " + n + " 条，后续记录失败：" + e.message);
+    let restored = 0;
+    for (let offset = 0; offset < rows.length; offset += 500) {
+      const batch = rows.slice(offset, offset + 500);
+      try {
+        if (extension) {
+          await message({ type: "RESTORE", records: batch });
+        } else {
+          for (const r of batch) {
+            await api("/api/report", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(r)
+            });
+          }
         }
+        restored += batch.length;
+        notice("正在恢复本地记录：" + restored + " / " + rows.length);
+      } catch (e) {
+        throw Error("已恢复 " + restored + " 条，后续记录失败：" + e.message);
       }
     }
-    notice("备份已恢复。", true);
+    notice("已恢复 " + restored + " 条本地采集记录。", true);
     await load();
   } catch (err) {
     notice("恢复失败：" + err.message);
