@@ -111,10 +111,22 @@
       console.debug("[AOI Atlas] viewport read unavailable", error);
     }
   }
+  let currentViewportMap = null;
   function watchViewport(map) {
-    if (!map || watchedViewportMaps.has(map)) return;
+    if (!map) return;
+    currentViewportMap = map;
+    if (watchedViewportMaps.has(map)) {
+      sendViewport(map);
+      return;
+    }
     watchedViewportMaps.add(map);
-    const update = () => sendViewport(map);
+    // Old map instances may not expose a reliable destroy event. Keep their
+    // handlers harmless by allowing only the currently discovered instance
+    // to publish viewport changes.
+    const update = () => {
+      if (currentViewportMap !== map || findMap() !== map) return;
+      sendViewport(map);
+    };
     try {
       if (typeof map.on === "function") {
         map.on("moveend", update);
@@ -303,12 +315,14 @@
       }, 1000);
     }
   });
+  // Map sites can replace their map instance during route changes or
+  // internal reinitialization. Keep discovering so the replacement receives
+  // viewport listeners without requiring a manual "refresh overlay" click.
   const viewportDiscoveryTimer = setInterval(() => {
     const map = findMap();
-    if (map) {
-      watchViewport(map);
-      clearInterval(viewportDiscoveryTimer);
-    }
+    if (!map || map === currentViewportMap) return;
+    if (activeMap && activeMap !== map) clear();
+    watchViewport(map);
   }, 500);
   sendStatus("正在连接地图并读取本地 GPKG…", 0);
 })();
