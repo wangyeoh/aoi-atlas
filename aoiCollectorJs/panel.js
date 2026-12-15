@@ -41,7 +41,7 @@
     .foot{margin-top:12px;color:#716b63;font-size:11px;line-height:1.7}
     .overlay-status{margin-top:8px;padding-top:8px;border-top:1px solid #e4dfd6;color:#26734d;font-size:11px;line-height:1.6}
     .overlay-status button{border:0;background:none;padding:0;margin-left:6px;color:#8e422e;text-decoration:underline;font:inherit;cursor:pointer}
-  </style><section class="panel"><div class="head"><img alt="AOI" width="36" height="36"><div class="heading"><b>AOI Atlas · 多地图采集</b><small></small></div><button class="fold" title="收起">−</button></div><div class="body"><p class="label">当前地点</p><select aria-label="选择搜索结果"></select><div class="name">等待地图搜索</div><div class="address">在地图上搜索名称，再点击具体地点。</div><div class="status" role="status">等待页面返回地点信息</div><button class="save" disabled>采集当前边界</button><div class="foot"></div><div class="overlay-status" role="status">正在读取已采集 AOI… <button type="button">刷新覆盖</button></div></div></section>`;
+  </style><section class="panel"><div class="head"><img alt="AOI" width="36" height="36"><div class="heading"><b>AOI Atlas · 多地图采集</b><small></small></div><button class="fold" title="收起">−</button></div><div class="body"><p class="label">当前地点</p><select aria-label="选择地图捕获地点"></select><div class="name">等待地图地点</div><div class="address">请使用百度/高德地图原生搜索或直接点击地点；插件会自动识别。</div><div class="status" role="status">等待页面返回地点信息</div><button class="save" disabled>采集当前边界</button><div class="foot"></div><div class="overlay-status" role="status">正在读取已采集 AOI… <button type="button">刷新覆盖</button></div></div></section>`;
   shadow.querySelector(".head img").src = logo;
   const $ = (s) => shadow.querySelector(s);
   $(".head small").textContent =
@@ -72,6 +72,8 @@
         throw Error(response?.error || "本地 GPKG 读取失败");
       savedIds = new Set(Array.isArray(response.record_ids) ? response.record_ids : response.records.map(record => record.id));
       let totalPoints = 0;
+      let skippedPointLimit = 0;
+      let skippedInvalid = 0;
       const records = [];
       for (const record of response.records) {
         const geometry = record.geometry;
@@ -79,28 +81,35 @@
           ? [geometry.coordinates]
           : geometry?.type === "MultiPolygon" ? geometry.coordinates : [];
         const count = polys.reduce((n, poly) => n + (poly || []).reduce((m, ring) => m + (ring?.length || 0), 0), 0);
-        if (!count || totalPoints + count > 150000) continue;
+        if (!count) {
+          skippedInvalid++;
+          continue;
+        }
+        if (totalPoints + count > 150000) {
+          skippedPointLimit++;
+          continue;
+        }
         totalPoints += count;
-        const convert = p => {
-          const gcj = C.wgsToGcj(p);
-          return provider === "gaode" ? gcj : C.gcjToBd(gcj);
-        };
-        records.push({
-          id: record.id,
-          name: record.name,
-          geometry: C.mapGeometry(geometry, convert)
-        });
+        // Keep the LDH/GPKG geometry in WGS-84 here. overlay-main owns the
+        // single provider-specific conversion immediately before drawing.
+        records.push({ id: record.id, name: record.name, geometry });
       }
       window.postMessage({
         channel: "AOI_ATLAS_OVERLAY_DATA",
         provider,
         records,
         total: response.records.length,
-        displayed: records.length
+        displayed: records.length,
+        truncated: !!response.truncated,
+        skippedPointLimit,
+        skippedInvalid
       }, location.origin);
       if (label) label.firstChild.textContent =
         "本地 GPKG 当前视野 " + response.records.length + " 条；本次显示 " +
-        records.length + " 条" + (response.truncated ? "（达到单次读取上限）" : "") + "。";
+        records.length + " 条" +
+        (skippedPointLimit ? "；点数上限跳过 " + skippedPointLimit + " 条" : "") +
+        (skippedInvalid ? "；无有效面几何 " + skippedInvalid + " 条" : "") +
+        (response.truncated ? "；读取结果已截断" : "") + "。";
       render();
     } catch (error) {
       if (requestId !== overlayRequest) return;
@@ -178,7 +187,7 @@
         ? "保存地点（无边界）"
         : "采集当前边界";
     if (!c) {
-      status("未捕获地点信息，请在地图中搜索");
+      status("尚未捕获地点信息，请在地图原生页面搜索或点击地点");
       $(".name").textContent = "等待地图搜索";
       $(".address").textContent = "在地图上搜索名称，再点击具体地点。";
       return;
@@ -190,7 +199,7 @@
       status("实验支持：仅保存地点信息，包围框不会作为AOI。", true);
     else if (!c.source_geometry)
       status(
-        "此地点未返回边界，请搜索并点击具体地点。不会自动换成其他地点。",
+        "此地点未返回可用边界；请在地图原生页面查看其他地点。不会自动替换目标。",
         true
       );
     else {
