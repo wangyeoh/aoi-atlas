@@ -106,10 +106,10 @@ LDH 只会为当前配对客户端通过自身账本管理的记录返回可信�
 - 2 MiB 以上的大 AOI 需要未来明确的分块协议；当前不会擅自拆分几何。
 - 这次是代码接入，不代表已经完成真实浏览器到 GPKG 的端到端验证。
 
-## 历史 GPKG AOI 显式认领（下一项上线阻塞）
+## 历史 GPKG AOI 显式认领（首版代码已接通，待实机核验）
 
 当前地图已经可以读取并显示绑定 GPKG 中的 AOI，但“能显示”不等于“已由 AOI Atlas 管理”。没有 LDH 账本的历史要素目前不能安全执行 `feature_update`。
 
 目标交互不是新增 POI 搜索：用户仍使用百度/高德原生地图浏览；在 GPKG 覆盖层点击某个 AOI 后，详情面板显示其 record_key 和管理状态。只有未被 LDH 管理的记录才显示“纳入 AOI Atlas 管理”。用户确认后，插件把当前 Feature 的内容摘要与 record_key 发送给 LDH。LDH 必须重新读取同一条记录、核对摘要、检查唯一性，并且只建立当前配对客户端的版本账本，不改写 GPKG 原要素。认领成功后该 AOI 才能使用 feature_update。
 
-协议细节见 LDH 仓库 `docs/specs/S-009_EXISTING_GPKG_FEATURE_ADOPTION.md`。注意：该协议当前仍待实现；不能把它当成已经支持的功能，也不能自动批量认领历史数据。
+实现路径：用户点击地图覆盖层中的 AOI，插件通过受控 record_key API 查询版本；未被管理的记录显示“纳入 AOI Atlas 管理”，用户二次确认后生成 `feature_adopt` Outbox 项。LDH 在 GPKG 事务中重新核验唯一键和用户确认时的内容摘要，只写入账本，不修改原 Feature。只有收到 LDH committed receipt 后，才视为认领成功。\n\n协议细节见 LDH 仓库 `docs/specs/S-009_EXISTING_GPKG_FEATURE_ADOPTION.md`。首版代码已提交，但尚未完成 Windows GDAL/OGR 和百度/高德真实页面验证；不得把“已入队”误报为“已认领”。
